@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-03
+
+### Changed
+
+- Releases publish from CI with npm trusted publishing (OIDC): no tokens, signed
+  provenance on every tarball.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added
@@ -29,5 +36,6 @@ All notable changes to this project are documented here. The format follows
 - hive doctor: checks node, git, hook installation, mode and active leases.
 - Local telemetry in .hive/events.jsonl (gitignored).
 
+[1.1.1]: https://github.com/d86e/hive-consensus/releases/tag/v1.1.1
 [1.1.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.1.0
 [1.0.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.0.0
