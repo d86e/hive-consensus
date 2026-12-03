@@ -70,6 +70,10 @@ export function makeRepo() {
   const init = hive(dir, ["init"]);
   if (init.status !== 0) throw new Error("hive init failed: " + init.stderr);
   installLocalHive(dir);
+  // Commit the install artifacts with the hook bypassed, so every test starts
+  // from a clean tree without a setup commit polluting events or the board.
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-qm", "hive init", "--no-verify"]);
   return dir;
 }
 

@@ -3,11 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { MAX_CHAIN_DEPTH, analyzeHookChain } from "../src/init.js";
-import { git, hive, makeRepo, runRealGit, write } from "./helpers.mjs";
+import { git, hive, makeRepo, readEvents, runRealGit, write } from "./helpers.mjs";
 
 const NL = String.fromCharCode(10);
 const MOC_MARKER = "# merge-on-commit";
-const HOOKS = ["pre-commit", "pre-merge-commit", "reference-transaction"];
 
 function hooksDir(dir) {
   return path.join(dir, ".git", "hooks");
@@ -17,21 +16,18 @@ function hookChain(dir, name = "pre-commit") {
   return analyzeHookChain(hooksDir(dir), name);
 }
 
-/** Every installed hook must be present, loop-free and at most MAX_CHAIN_DEPTH wrappers deep. */
+/** The announce-only hook git runs must exist, contain hive, stay shallow and loop-free. */
 function assertSaneChain(dir, label) {
-  for (const name of HOOKS) {
-    const chain = hookChain(dir, name);
-    assert.equal(chain.cycle, false, label + ": " + name + " loops: " + chain.files.join(" -> "));
-    assert.ok(chain.depth > 0, label + ": " + name + " is missing");
-    assert.ok(
-      chain.depth <= MAX_CHAIN_DEPTH,
-      label + ": " + name + " depth " + chain.depth + " > " + MAX_CHAIN_DEPTH + ": " + chain.files.join(" -> "),
-    );
-    assert.ok(chain.hiveFiles.length > 0, label + ": " + name + " has no hive shim: " + chain.files.join(" -> "));
-  }
+  const chain = hookChain(dir);
+  assert.equal(chain.cycle, false, label + ": pre-commit loops: " + chain.files.join(" -> "));
+  assert.ok(chain.depth > 0, label + ": pre-commit is missing");
+  assert.ok(
+    chain.depth <= MAX_CHAIN_DEPTH,
+    label + ": pre-commit depth " + chain.depth + " > " + MAX_CHAIN_DEPTH + ": " + chain.files.join(" -> "),
+  );
+  assert.ok(chain.hiveFiles.length > 0, label + ": pre-commit has no hive shim: " + chain.files.join(" -> "));
 }
 
-/** One distinct staged change so every commit call has something to do. */
 let commitCounter = 0;
 function commitSomething(dir, env = {}) {
   commitCounter += 1;
@@ -82,6 +78,59 @@ function writeHook(dir, name, lines) {
   return file;
 }
 
+test("init installs only the announce-only pre-commit hook", () => {
+  const dir = makeRepo();
+  const hook = fs.readFileSync(path.join(hooksDir(dir), "pre-commit"), "utf8");
+  assert.match(hook, /# hive-consensus/);
+  assert.match(hook, /hook pre-commit/);
+  assert.match(hook, /never blocks the commit/);
+  assert.doesNotMatch(hook, /refusing to skip|fail-closed/);
+  for (const retired of ["pre-merge-commit", "reference-transaction"]) {
+    assert.equal(fs.existsSync(path.join(hooksDir(dir), retired)), false, retired + " must not be installed");
+  }
+});
+
+test("init removes the retired pre-merge-commit and reference-transaction shims", () => {
+  const dir = makeRepo();
+  const hiveShim = fs.readFileSync(path.join(hooksDir(dir), "pre-commit"), "utf8");
+  // Simulate a 1.4 install: both retired hooks carry the hive shim; one had
+  // replaced a foreign hook and must hand it back.
+  const restoredLog = path.join(dir, "restored-hook-ran");
+  writeHook(dir, "pre-merge-commit.hive-consensus-previous", ["#!/bin/sh", "touch " + JSON.stringify(restoredLog), "exit 0"]);
+  fs.writeFileSync(path.join(hooksDir(dir), "pre-merge-commit"), hiveShim);
+  fs.chmodSync(path.join(hooksDir(dir), "pre-merge-commit"), 0o755);
+  fs.writeFileSync(path.join(hooksDir(dir), "reference-transaction"), hiveShim);
+  fs.chmodSync(path.join(hooksDir(dir), "reference-transaction"), 0o755);
+
+  const init = hive(dir, ["init"]);
+  assert.equal(init.status, 0, init.stderr);
+  assert.match(init.stdout, /removed legacy \.git\/hooks\/pre-merge-commit/);
+  assert.match(init.stdout, /restored pre-merge-commit\.hive-consensus-previous/);
+  assert.match(init.stdout, /removed legacy \.git\/hooks\/reference-transaction/);
+  assert.equal(fs.existsSync(path.join(hooksDir(dir), "reference-transaction")), false);
+  assert.equal(
+    fs.readFileSync(path.join(hooksDir(dir), "pre-merge-commit"), "utf8"),
+    "#!/bin/sh" + NL + "touch " + JSON.stringify(restoredLog) + NL + "exit 0" + NL,
+    "the foreign hook the hive shim replaced is restored",
+  );
+  assert.equal(fs.existsSync(path.join(hooksDir(dir), "pre-merge-commit.hive-consensus-previous")), false);
+});
+
+test("init keeps the hook chained under the announce-only pre-commit shim", () => {
+  const dir = makeRepo();
+  const log = path.join(dir, "previous-ran");
+  writeHook(dir, "pre-commit.hive-consensus-previous", ["#!/bin/sh", "touch " + JSON.stringify(log), "exit 0"]);
+
+  const init = hive(dir, ["init"]);
+  assert.equal(init.status, 0, init.stderr);
+  assert.match(init.stdout, /chained previous hook/);
+  const chain = hookChain(dir);
+  assert.equal(chain.depth, 2, chain.files.join(" -> "));
+  const commit = commitSomething(dir);
+  assert.equal(commit.status, 0, commit.stderr);
+  assert.ok(fs.existsSync(log), "the chained previous hook must still run");
+});
+
 test("alternating hive and a wrapping tool never stacks the hook chain", () => {
   const dir = makeRepo();
   mocInstall(dir);
@@ -99,7 +148,7 @@ test("alternating hive and a wrapping tool never stacks the hook chain", () => {
   assertSaneChain(dir, "final");
   const doctor = hive(dir, ["doctor"]);
   assert.equal(doctor.status, 0, doctor.stdout + doctor.stderr);
-  assert.match(doctor.stdout, /hook chains: .*depth=1/);
+  assert.match(doctor.stdout, /pre-commit chain: /);
 
   const started = Date.now();
   const commit = commitSomething(dir);
@@ -107,7 +156,7 @@ test("alternating hive and a wrapping tool never stacks the hook chain", () => {
   assert.ok(Date.now() - started < 15000, "commit must not recurse through the hook chain");
 });
 
-test("the hive gate still runs inside a tool that wraps it", () => {
+test("the announce-only hook never blocks a commit inside a wrapped chain", () => {
   const dir = makeRepo();
   mocInstall(dir);
   assert.equal(hive(dir, ["init"]).status, 0);
@@ -117,14 +166,13 @@ test("the hive gate still runs inside a tool that wraps it", () => {
   assert.equal(hive(dir, ["claim", "src/auth.ts", "--ttl", "5m"], { agent: "agent-A" }).status, 0);
   write(dir, "src/auth.ts", "B edit" + NL);
   git(dir, ["add", "src/auth.ts"]);
-  const blocked = runRealGit(dir, ["commit", "-qm", "B edit"], { HIVE_AGENT: "agent-B" });
-  assert.notEqual(blocked.status, 0);
-  assert.match(blocked.stderr, /leased to agent-A/);
-  const allowed = runRealGit(dir, ["commit", "-qm", "A edit"], { HIVE_AGENT: "agent-A" });
-  assert.equal(allowed.status, 0, allowed.stderr);
+  const committed = runRealGit(dir, ["commit", "-qm", "B edit"], { HIVE_AGENT: "agent-B" });
+  assert.equal(committed.status, 0, committed.stderr);
+  assert.match(committed.stderr, /also announced by agent-A/);
+  assert.ok(readEvents(dir).some((event) => event.kind === "commit_announce"));
 });
 
-test("init repairs the loop from the alternating-1.4.0 repro instead of forking", () => {
+test("init repairs the loop from the alternating-1.4.0 repro without blocking commits", () => {
   const dir = makeRepo();
   const target = path.join(hooksDir(dir), "pre-commit");
   const hiveShim = fs.readFileSync(target, "utf8");
@@ -136,29 +184,25 @@ test("init repairs the loop from the alternating-1.4.0 repro instead of forking"
   fs.chmodSync(path.join(hooksDir(dir), "pre-commit.hive-previous"), 0o755);
   fs.writeFileSync(target, hiveShim.replaceAll("hive-consensus-previous", "hive-previous"));
   fs.chmodSync(target, 0o755);
-
-  // Replay the third moc init: it wraps the consensus wrapper and its own previous
-  // file now points back at the wrapper, which references the old moc wrapper.
   mocInstall(dir);
 
   const broken = hookChain(dir);
   assert.equal(broken.cycle, true, "the repro state must be a loop: " + broken.files.join(" -> "));
   const doctor = hive(dir, ["doctor"]);
   assert.equal(doctor.status, 1, doctor.stdout);
-  assert.match(doctor.stdout, /loops: /);
+  assert.match(doctor.stdout, /LOOP/);
 
   const started = Date.now();
-  const blocked = commitSomething(dir);
-  assert.notEqual(blocked.status, 0, "a looped chain must not let the commit through");
-  assert.match(blocked.stderr, /refusing to recurse/);
+  const allowed = commitSomething(dir);
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.match(allowed.stderr, /loops back to hive-consensus; skipping the commit announcement/);
   assert.ok(Date.now() - started < 15000, "the runtime guard must stop the loop quickly");
 
   const repaired = hive(dir, ["init"]);
   assert.equal(repaired.status, 0, repaired.stderr);
   assertSaneChain(dir, "after repair");
   assert.equal(hive(dir, ["doctor"]).status, 0);
-  const commit = commitSomething(dir);
-  assert.equal(commit.status, 0, commit.stderr);
+  assert.equal(commitSomething(dir).status, 0);
 });
 
 test("legacy unversioned previous files are removed and never chained", () => {
@@ -176,42 +220,29 @@ test("legacy unversioned previous files are removed and never chained", () => {
   assert.ok(!fs.existsSync(log), "a legacy backup must not run");
 });
 
-test("a foreign chain deeper than one wrapper is flattened, not stacked on", () => {
+test("a foreign pre-commit hook is chained and keeps running", () => {
   const dir = makeRepo();
-  writeHook(dir, "pre-commit", ['#!/bin/sh', 'exec "$(dirname "$0")/pre-commit.other-previous" "$@"']);
-  writeHook(dir, "pre-commit.other-previous", ["#!/bin/sh", "exit 0"]);
+  const log = path.join(dir, "foreign-ran");
+  fs.rmSync(path.join(hooksDir(dir), "pre-commit"), { force: true });
+  writeHook(dir, "pre-commit", ["#!/bin/sh", "touch " + JSON.stringify(log), "exit 0"]);
 
   const init = hive(dir, ["init"]);
   assert.equal(init.status, 0, init.stderr);
-  assert.match(init.stdout + init.stderr, /replaced the existing hook chain/);
-  const chain = hookChain(dir);
-  assert.equal(chain.cycle, false);
-  assert.equal(chain.depth, 1, chain.files.join(" -> "));
-  assert.equal(commitSomething(dir).status, 0);
-});
-
-test("re-running init keeps one chained previous hook", () => {
-  const dir = makeRepo();
-  const log = path.join(dir, "previous-ran");
-  writeHook(dir, "pre-commit.hive-consensus-previous", ["#!/bin/sh", "touch " + JSON.stringify(log), "exit 0"]);
-
-  assert.equal(hive(dir, ["init"]).status, 0);
   const chain = hookChain(dir);
   assert.equal(chain.depth, 2, chain.files.join(" -> "));
-  assert.equal(chain.cycle, false);
-  assert.equal(hive(dir, ["init"]).status, 0);
-  assert.equal(hookChain(dir).depth, 2);
   assert.equal(commitSomething(dir).status, 0);
-  assert.ok(fs.existsSync(log), "the chained previous hook must still run");
+  assert.ok(fs.existsSync(log), "the foreign hook must run after the announcement");
+  assert.ok(readEvents(dir).some((event) => event.kind === "commit_announce"));
 });
 
-test("plain repeated init is idempotent and never stacks wrappers", () => {
+test("plain repeated init is idempotent and keeps a single pre-commit wrapper", () => {
   const dir = makeRepo();
   for (let index = 0; index < 3; index++) assert.equal(hive(dir, ["init"]).status, 0);
-  for (const name of HOOKS) {
-    const chain = hookChain(dir, name);
-    assert.equal(chain.depth, 1, name + ": " + chain.files.join(" -> "));
-    assert.equal(chain.cycle, false);
+  const chain = hookChain(dir);
+  assert.equal(chain.depth, 1, chain.files.join(" -> "));
+  assert.equal(chain.cycle, false);
+  for (const retired of ["pre-merge-commit", "reference-transaction"]) {
+    assert.equal(fs.existsSync(path.join(hooksDir(dir), retired)), false);
   }
   assert.equal(commitSomething(dir).status, 0);
 });

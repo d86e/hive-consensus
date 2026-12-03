@@ -111,6 +111,13 @@ export function writeRefs(repo, updates) {
   return { ok: result.status === 0, stderr: (result.stderr || "").trim() };
 }
 
+/** Replace one ref with no compare-and-swap; the last announcement wins. */
+export function replaceRef(repo, ref, value) {
+  const blob = hashBlob(repo, value);
+  const result = git(["update-ref", ref, blob], { cwd: repo.top, allowFail: true });
+  return { ok: result.status === 0, blob, stderr: (result.stderr || "").trim() };
+}
+
 /** All refs of one kind, decoded into [{ key, ref, value }]. */
 export function listRefs(repo, kind) {
   const prefix = NS + "/" + kind + "/";

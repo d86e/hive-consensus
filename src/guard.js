@@ -1,13 +1,12 @@
 import path from "node:path";
-import { append } from "./events.js";
-import { DEFAULT_TTL_MS, claim, describeDenied } from "./lease.js";
+import { claim, DEFAULT_TTL_MS } from "./lease.js";
 import { publish } from "./board.js";
 
 /** Path-bearing keys in the tool payloads of Claude Code, Cursor and DSH. */
 const PATH_KEYS = ["file_path", "filePath", "notebook_path", "target_file", "paths", "files", "path"];
 /** Keys whose value is the tool argument bag; scanned in preference to the whole payload. */
 const BAG_KEYS = ["tool_input", "toolInput", "toolArgs", "tool_args", "arguments", "params", "input"];
-/** State the swarm owns; a write here must not mint a lease. */
+/** State the swarm owns; a write here must not mint an announcement. */
 const SKIP_PREFIXES = [".git/", ".hive/"];
 
 function pick(value) {
@@ -18,7 +17,7 @@ function pick(value) {
 
 /**
  * Collect every path in a hook payload. Recognised bags are scanned first so an
- * unrelated "path" field elsewhere in the envelope cannot mint a lease.
+ * unrelated "path" field elsewhere in the envelope cannot mint an announcement.
  */
 export function extractPaths(payload, found = []) {
   if (payload === null || typeof payload !== "object") return found;
@@ -47,7 +46,7 @@ export function parsePayload(text) {
   }
 }
 
-/** Repository-relative path, or a reason it cannot be guarded. */
+/** Repository-relative path, or why it cannot be announced. */
 export function normalize(repo, file) {
   if (typeof file !== "string" || file.trim() === "") return { skip: "empty path" };
   const absolute = path.resolve(repo.cwd, file);
@@ -70,53 +69,39 @@ export function commonDir(keys) {
 }
 
 /**
- * Guard a tool call: grant (and auto-sign) the leases it needs, or deny it.
- * Returns { ok, keys, collapsed, denied: [{ key, message }], skipped }.
+ * Announce a tool call's paths on the consensus board. Guard is an announcement,
+ * not a gate: it always succeeds, writes the announcement refs + the board, and
+ * reports overlaps with someone else's live announcements as information.
+ *
+ * Returns { ok: true, keys, collapsed, overlaps, skipped, warnings }. Paths that
+ * cannot be announced (outside the repository, hive state) are reported as
+ * warnings/skips so the caller can log them without stopping the tool call.
  */
 export function guard(repo, { paths, identity, task, ttlMs = DEFAULT_TTL_MS, maxLeases = 32 }) {
   const keys = [];
-  const denied = [];
+  const warnings = [];
   const skipped = [];
   for (const file of paths) {
     const result = normalize(repo, file);
-    if (result.deny) denied.push({ key: file, message: result.deny });
+    if (result.deny) warnings.push(result.deny);
     else if (result.skip) skipped.push(result.skip);
     else if (!keys.includes(result.key)) keys.push(result.key);
   }
-  if (denied.length > 0) return { ok: false, keys, denied, skipped, collapsed: false };
 
-  let guarded = keys;
+  let announced = keys;
   let collapsed = false;
-  if (guarded.length > maxLeases) {
-    const dir = commonDir(guarded);
+  if (announced.length > maxLeases) {
+    const dir = commonDir(announced);
     if (dir !== "") {
-      guarded = [dir];
+      announced = [dir];
       collapsed = true;
     }
   }
 
-  const result = claim(repo, { keys: guarded, identity, task, ttlMs });
-  if (!result.granted) {
-    return {
-      ok: false,
-      keys: guarded,
-      collapsed,
-      skipped,
-      denied: result.denied.map((entry) => ({
-        key: entry.key,
-        message:
-          entry.reason === "instance"
-            ? "held by another instance of " + identity.agent + " (same HIVE_AGENT, different HIVE_INSTANCE)"
-            : entry.reason === "overlap"
-              ? "conflicts with the live lease on " + entry.conflict + " — " + describeDenied(entry.lease)
-              : entry.lease
-                ? describeDenied(entry.lease)
-                : "lease unavailable, retry",
-      })),
-    };
+  let overlaps = [];
+  if (announced.length > 0) {
+    overlaps = claim(repo, { keys: announced, identity, task, ttlMs }).overlaps;
+    publish(repo, { agent: identity.agent, task: task || "", state: "working", files: announced });
   }
-
-  publish(repo, { agent: identity.agent, task, state: "working", files: guarded });
-  append(repo, { actor: identity.agent, kind: "guard", keys: guarded, ttlMs, collapsed });
-  return { ok: true, keys: guarded, denied: [], skipped, collapsed };
+  return { ok: true, keys: announced, collapsed, overlaps, skipped, warnings };
 }

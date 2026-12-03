@@ -1,4 +1,4 @@
-import { deleteRef, listRefs, readRefEntry, refName, toRefKey, writeRefs } from "./refs.js";
+import { deleteRef, listRefs, readRefEntry, refName, replaceRef, toRefKey, writeRefs } from "./refs.js";
 
 export const DEFAULT_TTL_MS = 5 * 60 * 1000;
 
@@ -13,28 +13,31 @@ export function parseTtl(input) {
 }
 
 /**
- * A lease belongs to an identity pair (agent, instance). Instances let several
- * processes share one HIVE_AGENT (the common DSH runner case) without sharing
- * leases. Leases written before instances existed are read as instance = agent.
+ * An announcement belongs to an identity pair (agent, instance). Instances let
+ * several processes share one HIVE_AGENT (the common DSH runner case) without
+ * being mistaken for one another when their announcements are compared.
+ * Announcements written before instances existed are read as instance = agent.
  */
-export function isMine(lease, identity) {
-  if (!lease || !identity || lease.agent !== identity.agent) return false;
-  return (lease.instance || lease.agent) === (identity.instance || identity.agent);
+export function isMine(announcement, identity) {
+  if (!announcement || !identity || announcement.agent !== identity.agent) return false;
+  return (announcement.instance || announcement.agent) === (identity.instance || identity.agent);
 }
 
-/** Holder text for messages, including the instance when it is not the agent. */
-export function describeHolder(lease) {
-  if (!lease) return "another process";
-  if (lease.instance && lease.instance !== lease.agent) return lease.agent + " (" + lease.instance + ")";
-  return lease.agent;
+/** Announcer text for messages, including the instance when it is not the agent. */
+export function describeHolder(announcement) {
+  if (!announcement) return "another process";
+  if (announcement.instance && announcement.instance !== announcement.agent) {
+    return announcement.agent + " (" + announcement.instance + ")";
+  }
+  return announcement.agent;
 }
 
-export function isExpired(lease, now = Date.now()) {
-  return !lease || !lease.expiresAt || Date.parse(lease.expiresAt) <= now;
+export function isExpired(announcement, now = Date.now()) {
+  return !announcement || !announcement.expiresAt || Date.parse(announcement.expiresAt) <= now;
 }
 
-export function remainingMs(lease, now = Date.now()) {
-  return Math.max(0, Date.parse(lease.expiresAt) - now);
+export function remainingMs(announcement, now = Date.now()) {
+  return Math.max(0, Date.parse(announcement.expiresAt) - now);
 }
 
 export function formatDuration(ms) {
@@ -46,102 +49,126 @@ export function formatDuration(ms) {
 
 /**
  * True when two keys are the same path or one is a directory ancestor of the
- * other. `src` and `src/auth.ts` are related; `src/auth.ts` and `src/db.ts`
+ * other. "src" and "src/auth.ts" are related; "src/auth.ts" and "src/db.ts"
  * are not. Comparison is segment-wise, so "srcfoo" never matches "src".
  */
 export function relatedKeys(a, b) {
   return a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
 }
 
-/**
- * Every lease that covers a file path: the exact key and every ancestor
- * directory (a directory lease on src covers src/auth.ts). Unlike a
- * closest-match lookup, this never hides a parent lease behind a child one.
- */
-export function leasesCovering(path, leases = []) {
-  let key;
-  try {
-    key = toRefKey(path);
-  } catch {
-    return [];
-  }
-  return leases.filter((entry) => entry.value && (entry.key === key || key.startsWith(entry.key + "/")));
-}
-
 export function listLeases(repo) {
   return listRefs(repo, "lease").filter((entry) => entry.value);
 }
 
-export function describeDenied(lease, now = Date.now()) {
-  return describeHolder(lease) + " holds it, " + formatDuration(remainingMs(lease, now)) + " left" + (lease.task ? " (" + lease.task + ")" : "");
+/** "agent-B holds it, 4m00s left (task)" — announcement phrasing, never a refusal. */
+export function describeDenied(announcement, now = Date.now()) {
+  return describeHolder(announcement) + " announced it, " + formatDuration(remainingMs(announcement, now)) + " left" + (announcement.task ? " (" + announcement.task + ")" : "");
 }
 
 /**
- * Claim every key or none of them. Expired leases are taken over freely.
+ * Every live announcement by someone else that overlaps one of \`paths\`.
  *
- * Each attempt reads a ref exactly once and reuses that observation's sha as the
- * CAS old value; there is no second read between the decision and the write, so a
- * lease reclaimed by another process in that window makes the transaction fail
- * instead of being silently overwritten.
+ * The consensus layer is a shared announcement board: an overlapping
+ * announcement is information ("someone else says they are writing this too"),
+ * never a claim on the path. Related keys (a directory and a file inside it)
+ * count as overlapping; the claimant's own announcements and expired
+ * announcements do not.
  *
- * Returns { granted, denied, retries }.
+ * Returns [{ key, agent, task, expiresAt }] for the announcement keys.
+ */
+export function overlapsFor(paths, announcements = [], identity = null, now = Date.now()) {
+  const wanted = [];
+  for (const path of paths) {
+    let key;
+    try {
+      key = toRefKey(path);
+    } catch {
+      continue;
+    }
+    if (!wanted.includes(key)) wanted.push(key);
+  }
+  const overlaps = [];
+  const seen = new Set();
+  for (const entry of announcements) {
+    const value = entry.value;
+    if (!value || isExpired(value, now) || isMine(value, identity)) continue;
+    if (!wanted.some((key) => relatedKeys(key, entry.key))) continue;
+    const id = entry.key + "\u0000" + value.agent + "\u0000" + (value.instance || "") + "\u0000" + value.expiresAt;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    overlaps.push({
+      key: entry.key,
+      agent: value.agent,
+      task: value.task || "",
+      expiresAt: value.expiresAt,
+    });
+  }
+  return overlaps;
+}
+
+function announcementBlob({ identity, task, intent, key, now, ttlMs }) {
+  const agent = identity.agent;
+  return {
+    v: 1,
+    agent,
+    instance: identity.instance || agent,
+    task: task || "",
+    intent: intent || "",
+    key,
+    startedAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + ttlMs).toISOString(),
+  };
+}
+
+/**
+ * Announce every key in one transaction. Announcements never fail: an existing
+ * live announcement by another identity is replaced (the board keeps only the
+ * latest announcer per key) and reported as an overlap. The caller can always
+ * continue working; merge-on-commit reconciles concurrent edits at commit time.
+ *
+ * Each attempt reads the refs exactly once and reuses that observation's sha as
+ * the compare-and-swap old value, so a concurrent announcement is replaced
+ * cleanly instead of failing the claim. If contention outlives the bounded
+ * retries, the last announcement write wins.
+ *
+ * Returns { granted: true, keys, overlaps: [{ key, agent, task, expiresAt }], retries }.
  */
 export function claim(repo, { keys, identity, task, intent, ttlMs = DEFAULT_TTL_MS }) {
-  const agent = identity.agent;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const now = Date.now();
-    const live = listLeases(repo);
-    const updates = [];
-    const denied = [];
-
-    for (const rawKey of keys) {
-      const key = toRefKey(rawKey);
-      const ref = refName("lease", key);
-      const entry = readRefEntry(repo, ref);
-      const current = entry.value;
-      if (current && !isExpired(current, now) && !isMine(current, identity)) {
-        denied.push({ key, lease: current, reason: current.agent === agent ? "instance" : "holder" });
-        continue;
-      }
-      // A lease on src and a lease on src/auth.ts are mutually exclusive: a
-      // directory lease means the directory, not just that exact ref.
-      let overlap = null;
-      for (const other of live) {
-        if (!other.value || other.key === key || !relatedKeys(key, other.key)) continue;
-        if (isExpired(other.value, now) || isMine(other.value, identity)) continue;
-        overlap = other;
-        break;
-      }
-      if (overlap) {
-        denied.push({ key, lease: overlap.value, reason: "overlap", conflict: overlap.key });
-        continue;
-      }
-      updates.push({
-        ref,
-        old: entry.exists ? entry.sha : null,
-        value: {
-          v: 1,
-          agent,
-          instance: identity.instance || agent,
-          task: task || "",
-          intent: intent || "",
-          key,
-          startedAt: new Date(now).toISOString(),
-          expiresAt: new Date(now + ttlMs).toISOString(),
-        },
-      });
-    }
-
-    if (denied.length > 0) return { granted: false, denied, retries: attempt };
-    const result = writeRefs(repo, updates);
-    if (result.ok) return { granted: true, denied: [], retries: attempt };
+  const wanted = [];
+  for (const rawKey of keys) {
+    const key = toRefKey(rawKey);
+    if (!wanted.includes(key)) wanted.push(key);
   }
-  return { granted: false, denied: [{ key: "*", lease: null }], retries: 5 };
+  let overlaps = [];
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const now = Date.now();
+    const announcements = listLeases(repo);
+    overlaps = overlapsFor(wanted, announcements, identity, now);
+    const byKey = new Map(announcements.map((entry) => [entry.key, entry]));
+    const updates = wanted.map((key) => {
+      const current = byKey.get(key);
+      return {
+        ref: refName("lease", key),
+        old: current ? current.sha : null,
+        value: announcementBlob({ identity, task, intent, key, now, ttlMs }),
+      };
+    });
+    if (writeRefs(repo, updates).ok) {
+      return { granted: true, keys: wanted, overlaps, retries: attempt };
+    }
+  }
+  // Announcements are advisory: after repeated contention, last write wins
+  // rather than turning an announcement into a failure.
+  const now = Date.now();
+  for (const key of wanted) {
+    replaceRef(repo, refName("lease", key), announcementBlob({ identity, task, intent, key, now, ttlMs }));
+  }
+  return { granted: true, keys: wanted, overlaps, retries: 8 };
 }
 
 /**
- * Extend leases the agent already owns. Writes are compare-and-swap against the sha
- * read before the decision: if another process reclaimed or released the lease in
+ * Extend announcements the agent already owns. Writes are compare-and-swap against
+ * the sha read before the decision: if another process re-announced the same key in
  * between, nothing is overwritten and the caller gets a conflict instead.
  */
 export function renew(repo, { keys, identity, ttlMs = DEFAULT_TTL_MS }) {
@@ -166,9 +193,9 @@ export function renew(repo, { keys, identity, ttlMs = DEFAULT_TTL_MS }) {
 }
 
 /**
- * Drop leases the agent owns. The deletion is a compare-and-swap on the sha that
- * proved ownership, so a lease reclaimed by another agent between the read and the
- * delete is left alone and reported as notMine.
+ * Drop announcements the agent owns. The deletion is a compare-and-swap on the sha
+ * that proved ownership, so an announcement re-written by another agent between the
+ * read and the delete is left alone and reported as notMine.
  */
 export function release(repo, { keys, identity }) {
   const released = [];

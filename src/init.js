@@ -5,8 +5,11 @@ import { ensureState } from "./repo.js";
 
 const MARKER = "# hive-consensus";
 
-/** Every hook hive installs, in the order git runs them for a commit. */
-export const HOOKS = ["pre-commit", "pre-merge-commit", "reference-transaction"];
+/** The one hook hive installs: an announce-only pre-commit wrapper. */
+export const HOOKS = ["pre-commit"];
+
+/** Hooks 1.4.x installed to intercept commits. 1.5 removes them on init. */
+export const RETIRED_HOOKS = ["pre-merge-commit", "reference-transaction"];
 
 /** Suffix of the foreign hook hive chains after itself. */
 export const PREVIOUS_SUFFIX = "hive-consensus-previous";
@@ -26,57 +29,52 @@ const CHAIN_WALK_LIMIT = 8;
 
 const SNIPPET = [
   "<!-- hive-consensus:start -->",
-  "## Coordination (hive)",
+  "## Consensus (hive)",
   "",
-  "This repository uses hive for agent coordination. State lives in git refs",
+  "This repository uses hive for agent consensus. State lives in git refs",
   "(refs/hive/v1/**) and in .hive/lessons; there is no server.",
   "",
-  "- Before editing files, claim them: hive claim <path> --task <what you are doing>",
-  "- Exit code 2 means someone else holds it: run hive board and pick other work",
-  "- Renew long tasks: hive renew (default lease is 5 minutes)",
-  "- When done: hive release",
+  "- Consensus is a shared announcement board plus collective memory: everyone",
+  "  sees who is doing what, which files they are writing, and what was learned.",
+  "- Before editing, announce the paths you are writing:",
+  "  hive guard <path> --task <what you are doing>. It always succeeds; other",
+  "  agents may be writing the same paths. Announcements expire after 5 minutes.",
+  "- Check the shared state with hive board, and keep long tasks fresh with hive renew.",
+  "- Commit normally: the pre-commit hook announces the changed files and never",
+  "  blocks. merge-on-commit three-way merges concurrent edits at commit time.",
+  "- When done: hive release (only clears your own announcements).",
   "- Record what you learned: hive lesson add --scope <glob> --evidence <ref> <text>",
   "- Need prior knowledge about a path? hive recall <path>",
   "<!-- hive-consensus:end -->",
 ].join("\n");
 
 /**
- * The hook must survive a moved clone, another node and a global install, so it
- * resolves the CLI at commit time instead of embedding this checkout:
- * repository node_modules, then PATH, then npx (which may download the package).
- * Nothing here is a machine path; the previous hook is found next to this one.
- *
- * hive is a gate, so it runs before the hook it replaced. Other tools install
- * themselves the other way round (previous first, then itself), so the normal
- * order is: hive -> tool. The previous file is tool-name qualified
- * ("<hook>.hive-consensus-previous") and is the only file this shim chains.
+ * The pre-commit hook announces, it never gates: the staged paths and one
+ * commit_announce event are written by `hive hook pre-commit`, and the commit
+ * always continues. An unresolvable CLI is a skip line, not a refusal. The hook
+ * it replaced (merge-on-commit, normally) is chained after it, so that tool keeps
+ * running exactly as before.
  *
  * Two hard stops keep a wrapper chain finite:
  * - init refuses to chain a file that would take the chain past
  *   MAX_CHAIN_DEPTH or that already loops back to hive;
- * - the generated shim refuses to run when it is already two hive shims deep,
- *   so a foreign tool re-pointing its own previous file cannot fork forever.
- *
- * An unresolvable CLI is fail-closed: the hook exits 1 with a repair command
- * instead of letting the commit through unchecked. HIVE_DISABLE=1 is handled by
- * the CLI itself (and recorded as a commit_bypass event); it cannot be used when
- * the CLI cannot be resolved at all - use --no-verify for that one-off.
+ * - the generated shim breaks a chain that reaches it a second time by skipping
+ *   the announcement (exit 0), never by blocking the commit.
  */
 const SHIM = `#!/bin/sh
 # hive-consensus
+# Announce-only pre-commit: reports the staged paths on the consensus board and
+# never blocks the commit. The hook this one replaced is chained after it.
 # Portable: the CLI is resolved at run time, never pinned to one machine.
-# Fail-closed: if it cannot be resolved, the hook refuses instead of skipping.
+# Fail-open: an unresolvable CLI prints a skip line and the commit proceeds.
 
-# Break a hook loop: hive never runs more than two shims deep, so a foreign
-# wrapper that chains back here terminates instead of forking forever.
 hook_chain_depth=\${HIVE_HOOK_CHAIN_DEPTH:-0}
 case "$hook_chain_depth" in
   ""|*[!0-9]*) hook_chain_depth=0 ;;
 esac
 if [ "$hook_chain_depth" -ge 2 ]; then
-  echo "[hive] the __HOOK__ hook chain loops back to hive-consensus; refusing to recurse." >&2
-  echo "[hive] fix: run: hive init (or remove the stale __HOOK__.*-previous wrapper)." >&2
-  exit 1
+  echo "[hive] the pre-commit hook chain loops back to hive-consensus; skipping the commit announcement." >&2
+  exit 0
 fi
 HIVE_HOOK_CHAIN_DEPTH=$((hook_chain_depth + 1))
 export HIVE_HOOK_CHAIN_DEPTH
@@ -84,99 +82,31 @@ export HIVE_HOOK_CHAIN_DEPTH
 run_hive() {
   root=$(git rev-parse --show-toplevel 2>/dev/null) || root=
   if [ -n "$root" ] && [ -x "$root/node_modules/.bin/hive-consensus" ]; then
-    "$root/node_modules/.bin/hive-consensus" hook __HOOK__ "$@"
-    return $?
+    "$root/node_modules/.bin/hive-consensus" hook pre-commit "$@"
+  elif [ -n "$root" ] && [ -x "$root/node_modules/.bin/hive" ]; then
+    "$root/node_modules/.bin/hive" hook pre-commit "$@"
+  elif command -v hive-consensus >/dev/null 2>&1; then
+    hive-consensus hook pre-commit "$@"
+  elif command -v hive >/dev/null 2>&1; then
+    hive hook pre-commit "$@"
+  else
+    echo "[hive] pre-commit announcement skipped: hive-consensus is not in node_modules and not on PATH." >&2
+    echo "[hive] the commit continues; install hive-consensus and run hive init." >&2
   fi
-  if [ -n "$root" ] && [ -x "$root/node_modules/.bin/hive" ]; then
-    "$root/node_modules/.bin/hive" hook __HOOK__ "$@"
-    return $?
-  fi
-  if command -v hive-consensus >/dev/null 2>&1; then
-    hive-consensus hook __HOOK__ "$@"
-    return $?
-  fi
-  if command -v hive >/dev/null 2>&1; then
-    hive hook __HOOK__ "$@"
-    return $?
-  fi
-  if command -v npx >/dev/null 2>&1; then
-    # --yes keeps the fallback non-interactive; npm noise is silenced so only
-    # the tool output is replayed. A failed download is not a skip: the gate
-    # stays closed and the user gets the repair command below.
-    output=$(npm_config_loglevel=silent npx --yes hive-consensus@latest hook __HOOK__ "$@" 2>&1)
-    status=$?
-    if [ "$status" -eq 0 ]; then
-      [ -n "$output" ] && echo "$output" >&2
-      return 0
-    fi
-    case "$output" in
-      *"[hive]"*)
-        echo "$output" >&2
-        return "$status"
-        ;;
-    esac
-    echo "[hive] npx could not run hive-consensus for the __HOOK__ hook (network or registry failure)." >&2
-    echo "[hive] fix: npm install --save-dev hive-consensus, then run: hive init" >&2
-    echo "[hive] refusing to skip the lease check (fail-closed); one-off override: git commit --no-verify" >&2
-    return 1
-  fi
-  echo "[hive] the __HOOK__ hook cannot run: hive-consensus is not in node_modules, not on PATH, and npx is unavailable." >&2
-  echo "[hive] fix: npm install --save-dev hive-consensus (or install it globally), then run: hive init" >&2
-  echo "[hive] refusing to skip the lease check (fail-closed); one-off override: git commit --no-verify" >&2
-  return 1
 }
 
-__BUFFER__
-__RUN__
-previous="$(dirname "$0")/__HOOK__.hive-consensus-previous"
+# An announcement must never block a commit: ignore the CLI's exit status.
+run_hive "$@" || true
+previous="$(dirname "$0")/__HOOK__.__PREVIOUS__"
 if [ -x "$previous" ]; then
-  "$previous" "$@"__REDIRECT__
+  "$previous" "$@"
   exit $?
 fi
 exit 0
 `;
 
 function shim(hookName) {
-  const referenceTransaction = hookName === "reference-transaction";
-  // reference-transaction receives the ref updates on stdin; buffer it so both
-  // hive and a chained previous hook see the same input. Hive's own refs
-  // (refs/hive/**, refs/notes/**) never carry a refs/heads/ line, so the CLI is
-  // only resolved when the transaction can actually land source changes. This
-  // keeps "hive claim/release/board" working even when the hook CLI cannot be
-  // resolved (and avoids a node process per state ref write).
-  const buffer = referenceTransaction
-    ? [
-        'stdin_copy="/tmp/hive-ref-tx.$$' + '"',
-        'cat > "$stdin_copy" || { echo "[hive] cannot buffer the reference-transaction input; refusing (fail-closed)" >&2; exit 1; }',
-        "trap 'rm -f \"$stdin_copy\"' EXIT",
-        "has_branch=0",
-        'while IFS= read -r line; do',
-        '  case "$line" in',
-        '    *" refs/heads/"*) has_branch=1 ;;',
-        '  esac',
-        'done < "$stdin_copy"',
-      ].join("\n")
-    : "";
-  const run = referenceTransaction
-    ? [
-        'if [ "$has_branch" -eq 1 ]; then',
-        '  run_hive "$@" < "$stdin_copy"',
-        '  status=$?',
-        '  if [ "$status" -ne 0 ]; then exit "$status"; fi',
-        "fi",
-      ].join("\n")
-    : [
-        'run_hive "$@"',
-        'status=$?',
-        'if [ "$status" -ne 0 ]; then exit "$status"; fi',
-      ].join("\n");
-  const redirect = referenceTransaction ? ' < "$stdin_copy"' : "";
-  // Function replacements: a plain replacement string would expand "$$" in the
-  // buffered stdin path to "$".
-  return SHIM.replaceAll("__HOOK__", hookName)
-    .replace("__BUFFER__", () => buffer)
-    .replace("__RUN__", () => run)
-    .replaceAll("__REDIRECT__", () => redirect);
+  return SHIM.replaceAll("__HOOK__", hookName).replaceAll("__PREVIOUS__", PREVIOUS_SUFFIX);
 }
 
 function isHiveHook(hooksDir, name) {
@@ -265,17 +195,21 @@ function dropFile(file) {
   return true;
 }
 
+function previousPath(hooksDir, hookName, suffix) {
+  return path.join(hooksDir, hookName + "." + suffix);
+}
+
 function installHook(hooksDir, hookName, force) {
   fs.mkdirSync(hooksDir, { recursive: true });
   const target = path.join(hooksDir, hookName);
-  const previousPath = path.join(hooksDir, hookName + "." + PREVIOUS_SUFFIX);
-  const legacyPath = path.join(hooksDir, hookName + "." + LEGACY_SUFFIX);
+  const previousPathQualified = previousPath(hooksDir, hookName, PREVIOUS_SUFFIX);
+  const legacyPath = previousPath(hooksDir, hookName, LEGACY_SUFFIX);
   const warnings = [];
   let previous = null;
   let mode = "created";
 
   // 1.4.0 and earlier used an unversioned backup ("<hook>.hive-previous"). It is
-  // ours, it is not chained by 1.4.1, and stale copies are exactly what let the
+  // ours, it is not chained by 1.5, and stale copies are exactly what let the
   // alternating-init repro build a loop, so init always removes it.
   if (dropFile(legacyPath)) {
     warnings.push(
@@ -285,7 +219,7 @@ function installHook(hooksDir, hookName, force) {
   }
 
   if (force) {
-    dropFile(previousPath);
+    dropFile(previousPathQualified);
     writeShim(hooksDir, hookName, target);
     return { hook: hookName, installed: target, previous: null, mode: "forced", warnings };
   }
@@ -303,20 +237,20 @@ function installHook(hooksDir, hookName, force) {
   // when the resulting chain stays within MAX_CHAIN_DEPTH and has no loop.
   if (topIsHive) {
     if (unsafe) {
-      if (dropFile(previousPath)) {
+      if (dropFile(previousPathQualified)) {
         warnings.push(
-          "dropped " + path.basename(previousPath) + " so the hook chain stays at most " +
+          "dropped " + path.basename(previousPathQualified) + " so the hook chain stays at most " +
             MAX_CHAIN_DEPTH + " deep" + (chain.cycle ? " (the chain loops)" : ""),
         );
       }
       writeShim(hooksDir, hookName, target);
       return { hook: hookName, installed: target, previous: null, mode: "updated", warnings };
     }
-    if (isHiveHook(hooksDir, path.basename(previousPath))) {
-      dropFile(previousPath);
-      warnings.push("dropped " + path.basename(previousPath) + ": a hive shim cannot be chained to itself");
-    } else if (fs.existsSync(previousPath)) {
-      previous = previousPath;
+    if (isHiveHook(hooksDir, path.basename(previousPathQualified))) {
+      dropFile(previousPathQualified);
+      warnings.push("dropped " + path.basename(previousPathQualified) + ": a hive shim cannot be chained to itself");
+    } else if (fs.existsSync(previousPathQualified)) {
+      previous = previousPathQualified;
     }
     writeShim(hooksDir, hookName, target);
     return { hook: hookName, installed: target, previous, mode: "updated", warnings };
@@ -327,15 +261,15 @@ function installHook(hooksDir, hookName, force) {
   // (foreign -> hive) and the foreign tool keeps working.
   if (chain.hiveFiles.length > 0) {
     const inner = chain.hiveFiles.filter((name) => name !== hookName);
-    const loopsInside = inner.some((name) => path.basename(name) === path.basename(previousPath));
+    const loopsInside = inner.some((name) => path.basename(name) === path.basename(previousPathQualified));
     if (!unsafe && !loopsInside) {
       for (const name of inner) writeShim(hooksDir, hookName, path.join(hooksDir, name));
-      if (dropFile(previousPath)) {
-        warnings.push("removed stale " + path.basename(previousPath) + " (the chain already has its previous hook)");
+      if (dropFile(previousPathQualified)) {
+        warnings.push("removed stale " + path.basename(previousPathQualified) + " (the chain already has its previous hook)");
       }
       return { hook: hookName, installed: target, previous: null, mode: "kept-chain", warnings };
     }
-    dropFile(previousPath);
+    dropFile(previousPathQualified);
     writeShim(hooksDir, hookName, target);
     warnings.push(
       "replaced the existing hook chain (" + chain.files.join(" -> ") + "): " +
@@ -349,14 +283,14 @@ function installHook(hooksDir, hookName, force) {
   // chain is exactly two wrappers deep (hive -> that hook); otherwise flatten it,
   // because stacking on top of an existing chain is how loops grow.
   if (!unsafe && chain.depth === 1) {
-    dropFile(previousPath);
-    fs.renameSync(target, previousPath);
-    fs.chmodSync(previousPath, 0o755);
+    dropFile(previousPathQualified);
+    fs.renameSync(target, previousPathQualified);
+    fs.chmodSync(previousPathQualified, 0o755);
     writeShim(hooksDir, hookName, target);
-    return { hook: hookName, installed: target, previous: previousPath, mode: "chained", warnings };
+    return { hook: hookName, installed: target, previous: previousPathQualified, mode: "chained", warnings };
   }
 
-  dropFile(previousPath);
+  dropFile(previousPathQualified);
   writeShim(hooksDir, hookName, target);
   warnings.push(
     "replaced the existing hook chain (" + chain.files.join(" -> ") + "): " +
@@ -364,6 +298,40 @@ function installHook(hooksDir, hookName, force) {
       "; re-run the other tool's init to chain it again",
   );
   return { hook: hookName, installed: target, previous: null, mode: "flattened", warnings };
+}
+
+/**
+ * Remove a hook that hive-consensus no longer installs. A hive shim is unwrapped:
+ * the hook it chained is restored as the hook, or the file is deleted when there
+ * was none. Foreign hooks are left untouched.
+ */
+function cleanupRetiredHook(hooksDir, hookName) {
+  const target = path.join(hooksDir, hookName);
+  const qualified = previousPath(hooksDir, hookName, PREVIOUS_SUFFIX);
+  const legacy = previousPath(hooksDir, hookName, LEGACY_SUFFIX);
+  const warnings = [];
+  let action = "none";
+  let previous = null;
+
+  if (fs.existsSync(target) && isHiveHook(hooksDir, hookName)) {
+    const candidates = [qualified, legacy].filter((file) => fs.existsSync(file) && !isHiveHook(hooksDir, path.basename(file)));
+    if (candidates.length > 0) {
+      previous = candidates[0];
+      fs.copyFileSync(previous, target);
+      fs.chmodSync(target, 0o755);
+      action = "restored";
+    } else {
+      fs.rmSync(target, { force: true });
+      action = "removed";
+    }
+  }
+
+  for (const file of [qualified, legacy]) {
+    if (dropFile(file) && action === "none") {
+      warnings.push("removed stale " + path.basename(file) + " (hive-consensus no longer installs " + hookName + ")");
+    }
+  }
+  return { hook: hookName, installed: target, previous, action, warnings };
 }
 
 function ensureAgentsSection(repo) {
@@ -390,7 +358,8 @@ function ensureIgnored(repo) {
 }
 
 /**
- * Install the hooks, directories, the AGENTS.md section and the portable install
+ * Install the announce-only pre-commit hook, remove the retired interception
+ * hooks, write the directory/AGENTS/.gitignore state and the portable install
  * record. Idempotent. --pin is the only way an absolute path reaches config.json.
  *
  * Hook installation is chain-aware: it never creates a chain deeper than
@@ -399,7 +368,10 @@ function ensureIgnored(repo) {
  */
 export function init(repo, { force = false, pin = null } = {}) {
   ensureState(repo);
-  const results = HOOKS.map((hookName) => installHook(path.join(repo.gitDir, "hooks"), hookName, force));
+  const hooksDir = path.join(repo.gitDir, "hooks");
+  const results = [];
+  for (const hookName of HOOKS) results.push(installHook(hooksDir, hookName, force));
+  for (const hookName of RETIRED_HOOKS) results.push(cleanupRetiredHook(hooksDir, hookName));
   const agents = ensureAgentsSection(repo);
   const ignored = ensureIgnored(repo);
   const config = writeConfig(repo, { pin });

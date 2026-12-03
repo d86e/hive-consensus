@@ -4,6 +4,56 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-04
+
+Consensus is a shared announcement board plus collective memory, not an exclusive
+reservation. Nothing in the consensus layer blocks a write, a commit or a ref update;
+concurrent edits are reconciled by merge-on-commit when the commit is created.
+
+### Changed
+
+- **`claim` and `guard` always succeed (breaking).** They still write the announcement
+  ref and the board, but an existing live announcement by another identity is no longer
+  a refusal: the newest announcement replaces it and the previous announcer is returned
+  as `overlaps: [{ key, agent, task, expiresAt }]`. A `claim_overlap` event is appended
+  when overlaps exist. Exit code 2 for a held path is gone.
+- **`pre-commit` is announce-only (breaking).** It publishes the staged paths on the
+  board, appends a `commit_announce` event and prints one overlap hint when someone else
+  is writing one of those paths — then always exits 0. If the CLI cannot be resolved the
+  shim prints a skip line and the commit continues (fail-open; no fail-closed repair
+  prompt, no npx fetch per commit).
+- **Retired interception hooks.** `hive init` no longer installs `pre-merge-commit` or
+  `reference-transaction`; it removes the shims 1.4.x installed there (restoring the
+  foreign hook they had replaced, or deleting the file) and cleans the legacy
+  `*.hive-previous` backups. The CLI still answers all three legacy `hook` names with
+  exit 0 so an upgrade cannot block commits before init is re-run.
+- **`freeze` is advisory.** The mode is kept for supervisors that pause dispatch, but
+  it no longer refuses `claim`/`guard` and never blocks a write. `hive mode` says so.
+- **`doctor`** no longer fails on lease interception checks: it reports the pre-commit
+  announce-only chain, how many announcements are live and how many are expired, the
+  advisory mode, leftover retired hooks (warning only) and the portable install record.
+- README and SPEC describe consensus as shared state + collective memory (announcement
+  board, lessons, roles, verdicts) and the "announce, not wait" workflow; the commit
+  hook's announcement role is documented in both languages.
+
+### Added
+
+- `overlaps` in the `claim`/`guard --json` output and a one-line stderr hint.
+- `commit_announce` events (with `op`, `paths`, `overlaps`) and `claim_overlap` events.
+- Announcement/overlap helpers in the protocol layer; a last-writer-wins fallback so a
+  heavily contended announcement can never fail.
+- Tests: two agents announcing one path both succeed and the second sees the overlap,
+  guard always exits 0 with overlap hints, commits/merges/cherry-picks/reverts/rebase
+  are never refused by consensus, fail-open hook when the CLI is missing, init removing
+  the retired hooks while restoring foreign ones, keep-the-chain upgrades, doctor's
+  live/expired announcement report. 57 tests pass.
+
+### Removed
+
+- The lease gate (`check`, refusal events `commit_blocked`/`commit_bypass`,
+  `HIVE_DISABLE` semantics), `pre-merge-commit`/`reference-transaction` installation and
+  the fail-closed hook resolution path.
+
 ## [1.4.1] - 2026-12-04
 
 ### Fixed

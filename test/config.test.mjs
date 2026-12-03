@@ -107,37 +107,29 @@ test("doctor warns when the pinned path no longer exists", () => {
   assert.match(result.stdout, /fix: hive init --pin <path>/);
 });
 
-const HOOKS = ["pre-commit", "pre-merge-commit", "reference-transaction"];
-
-test("every installed hook resolves hive portably and embeds no machine path", () => {
+test("the announce-only pre-commit shim resolves hive portably and embeds no machine path", () => {
   const dir = makeRepo();
-  for (const name of HOOKS) {
-    const hook = fs.readFileSync(path.join(dir, ".git", "hooks", name), "utf8");
-    for (const forbidden of ["/Users/", ".nvm", "process.execPath", "--no-install"]) {
-      assert.ok(!hook.includes(forbidden), name + " must not contain " + forbidden + ":\n" + hook);
-    }
-    assert.match(hook, /node_modules\/\.bin\/hive-consensus/);
-    assert.match(hook, /node_modules\/\.bin\/hive"/);
-    assert.match(hook, /command -v hive-consensus/);
-    assert.match(hook, new RegExp("npx --yes hive-consensus@latest hook " + name));
-    assert.match(hook, new RegExp('previous="\\$\\(dirname "\\$0"\\)\\/' + name + '\\.hive-consensus-previous"'));
-    const order = [
-      "node_modules/.bin/hive-consensus",
-      "node_modules/.bin/hive\"",
-      "command -v hive-consensus",
-      "command -v hive >/dev/null",
-      "npx --yes",
-    ].map((marker) => hook.indexOf(marker));
-    assert.ok(order.every((index) => index >= 0), name + ": " + JSON.stringify(order));
-    assert.deepEqual([...order].sort((a, b) => a - b), order, "resolution order must be local -> PATH -> npx");
+  const hook = fs.readFileSync(path.join(dir, ".git", "hooks", "pre-commit"), "utf8");
+  for (const forbidden of ["/Users/", ".nvm", "process.execPath", "--no-install"]) {
+    assert.ok(!hook.includes(forbidden), "the hook must not contain " + forbidden + ":\n" + hook);
   }
-  const refHook = fs.readFileSync(path.join(dir, ".git", "hooks", "reference-transaction"), "utf8");
-  assert.match(refHook, /stdin_copy=/, "reference-transaction must buffer stdin for hive and a chained hook");
-  assert.match(refHook, /run_hive "\$@" < "\$stdin_copy"/);
-  assert.match(refHook, /"\$previous" "\$@" < "\$stdin_copy"/);
+  const order = [
+    "node_modules/.bin/hive-consensus",
+    "node_modules/.bin/hive\"",
+    "command -v hive-consensus",
+    "command -v hive >/dev/null",
+  ].map((marker) => hook.indexOf(marker));
+  assert.ok(order.every((index) => index >= 0), JSON.stringify(order));
+  assert.deepEqual([...order].sort((a, b) => a - b), order, "resolution order must be local -> PATH");
+  assert.match(hook, /previous="\$\(dirname "\$0"\)\/pre-commit\.hive-consensus-previous"/);
+  assert.doesNotMatch(hook, /npx/, "an announce-only hook must not download a CLI on every commit");
+  assert.doesNotMatch(hook, /refusing to skip|fail-closed/);
+  for (const retired of ["pre-merge-commit", "reference-transaction"]) {
+    assert.equal(fs.existsSync(path.join(dir, ".git", "hooks", retired)), false, retired + " must not be installed");
+  }
 });
 
-test("an unresolvable CLI makes the hook fail closed with a repair command", () => {
+test("an unresolvable CLI skips the announcement and lets the commit through", () => {
   const dir = makeRepo();
   fs.rmSync(path.join(dir, "node_modules"), { recursive: true, force: true });
   const hook = path.join(dir, ".git", "hooks", "pre-commit");
@@ -146,24 +138,16 @@ test("an unresolvable CLI makes the hook fail closed with a repair command", () 
     encoding: "utf8",
     env: { PATH: toolsWithoutHive(dir), HOME: process.env.HOME },
   });
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /refusing to skip the lease check \(fail-closed\)/);
-  assert.match(result.stderr, /npm install --save-dev hive-consensus/);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /pre-commit announcement skipped/);
+  assert.match(result.stderr, /the commit continues/);
 });
 
-test("a failed npx fallback also fails closed", () => {
+test("doctor reports announcements, not lease interception, on a fresh repository", () => {
   const dir = makeRepo();
-  fs.rmSync(path.join(dir, "node_modules"), { recursive: true, force: true });
-  const bin = toolsWithoutHive(dir);
-  const fakeNpx = path.join(bin, "npx");
-  fs.writeFileSync(fakeNpx, "#!/bin/sh\necho 'npm ERR! network unreachable' >&2\nexit 1\n");
-  fs.chmodSync(fakeNpx, 0o755);
-  const hook = path.join(dir, ".git", "hooks", "pre-commit");
-  const result = spawnSync("/bin/sh", [hook], {
-    cwd: dir,
-    encoding: "utf8",
-    env: { PATH: bin, HOME: process.env.HOME },
-  });
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /npx could not run hive-consensus/);
+  const result = hive(dir, ["doctor"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /announcements: 0 live/);
+  assert.match(result.stdout, /mode: free/);
+  assert.doesNotMatch(result.stdout, /lease/);
 });

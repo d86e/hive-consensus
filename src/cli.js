@@ -2,10 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { git, out } from "./git.js";
 import { repoInfo } from "./repo.js";
-import { HOOKS, MAX_CHAIN_DEPTH, analyzeHookChain, init } from "./init.js";
+import { HOOKS, MAX_CHAIN_DEPTH, RETIRED_HOOKS, analyzeHookChain, init } from "./init.js";
 import { list as boardList, publish, render as renderBoard, unpublish } from "./board.js";
 import { agentId, currentIdentity, instanceFor, stableAgent } from "./identity.js";
-import { claim, describeDenied, describeHolder, formatDuration, isExpired, isMine, listLeases, parseTtl, release, renew } from "./lease.js";
+import { claim, describeHolder, formatDuration, isExpired, isMine, listLeases, parseTtl, release, renew } from "./lease.js";
 import { getMode, setMode } from "./mode.js";
 import { add as addLesson, list as listLessons, recall } from "./lessons.js";
 import { append } from "./events.js";
@@ -17,28 +17,36 @@ import { VERSION, configChecks } from "./config.js";
 const USAGE = [
   "hive-consensus " + VERSION,
   "",
+  "Consensus is a shared announcement board plus collective memory: every agent",
+  "can see who is doing what, which paths they are writing, and what was learned.",
+  "Announcements never block another agent — concurrent edits are reconciled by",
+  "merge-on-commit when the commit is created.",
+  "",
   "USAGE",
-  "  hive init [--force] [--pin <path>]        install the hooks and .hive/",
-  "  hive claim <path...> [--task T] [--ttl 5m]  claim paths (exit 2 when held)",
+  "  hive init [--force] [--pin <path>]        install the announce-only hook and .hive/",
+  "  hive claim <path...> [--task T] [--ttl 5m]  announce paths you are writing (never blocks)",
   "  hive guard <path...> [--from-stdin] [--ttl 5m] [--max-leases 32]",
-  "                                            pre-tool-use gate: claim on demand, exit 2 to block",
-  "  hive renew [<path...>] [--ttl 5m]          extend your leases",
-  "  hive release [<path...>]                   drop your leases",
+  "                                            announce a tool call's paths (always succeeds)",
+  "  hive renew [<path...>] [--ttl 5m]          extend your announcements",
+  "  hive release [<path...>]                   drop your announcements",
   "  hive board [--json] [--all]                who is doing what",
-  "  hive mode [free|freeze] [--reason R]       read or set the work mode",
+  "  hive mode [free|freeze] [--reason R]       advisory dispatch mode (never blocks writes)",
   "  hive lesson add --scope G [--evidence E] <text>",
   "  hive lesson list [--json]",
-  "  hive recall <path|query> [--limit N]       lessons that apply",
+  "  hive recall <path|query> [--limit N]       prior knowledge that applies",
   "  hive verdict <sha> --result pass|fail [--note N]  attach a test verdict (git notes)",
   "  hive verdict show [<sha>] | list           read verdicts",
-  "  hive doctor                               check git, hooks, mode and config",
+  "  hive doctor                               check git, the hook, announcements and config",
   "",
   "ENVIRONMENT",
-  "  HIVE_AGENT=name        identity used for leases and the board",
+  "  HIVE_AGENT=name        identity used for announcements and the board",
   "  HIVE_INSTANCE=name     distinguishes processes that share one HIVE_AGENT",
-  "                         (leases are yours only when agent and instance both match)",
-  "  HIVE_DISABLE=1         skip the hook lease check once (recorded as commit_bypass)",
 ].join("\n");
+
+/** Truthy overlaps line for the board-facing commands. */
+function overlapAgents(overlaps) {
+  return [...new Set(overlaps.map((entry) => entry.agent))].join(", ");
+}
 
 function fail(message, code = 1) {
   process.stderr.write("hive: " + message + "\n");
@@ -88,10 +96,25 @@ function commandInit(argv) {
   const result = init(repo, { force: options.force, pin: options.pin });
   for (const entry of result.results) {
     const hookPath = path.relative(repo.top, entry.installed);
-    if (entry.mode === "kept-chain") process.stdout.write("kept the existing hook chain at " + hookPath + " (hive-consensus is inside it)\n");
-    else if (entry.mode === "flattened") process.stdout.write("installed " + hookPath + " (existing hook chain flattened)\n");
-    else if (entry.mode === "forced") process.stdout.write("installed " + hookPath + " (--force)\n");
-    else process.stdout.write("installed " + hookPath + "\n");
+    if (entry.action !== undefined) {
+      // A retired interception hook: report only real repairs.
+      if (entry.action === "removed") {
+        process.stdout.write("removed legacy " + hookPath + " (hive-consensus no longer intercepts commits)\n");
+      } else if (entry.action === "restored") {
+        process.stdout.write("removed legacy " + hookPath + "; restored " + path.basename(entry.previous) + " as the hook\n");
+      }
+      for (const warning of entry.warnings) process.stderr.write("hive: " + warning + "\n");
+      continue;
+    }
+    if (entry.mode === "kept-chain") {
+      process.stdout.write("kept the existing hook chain at " + hookPath + " (hive-consensus is inside it)\n");
+    } else if (entry.mode === "flattened") {
+      process.stdout.write("installed " + hookPath + " (existing hook chain flattened)\n");
+    } else if (entry.mode === "forced") {
+      process.stdout.write("installed " + hookPath + " (--force)\n");
+    } else {
+      process.stdout.write("installed " + hookPath + " (announce-only; never blocks a commit)\n");
+    }
     if (entry.previous) process.stdout.write("  chained previous hook: " + path.relative(repo.top, entry.previous) + " (runs after hive)\n");
     for (const warning of entry.warnings) process.stderr.write("hive: " + warning + "\n");
   }
@@ -108,34 +131,25 @@ function commandClaim(argv) {
   if (options.keys.length === 0) fail("claim needs at least one path", 2);
   const repo = repoInfo(process.cwd());
   const identity = identityFor(repo, options.agent);
-  const mode = getMode(repo);
-  if (mode.mode === "freeze" && !options.force) {
-    fail("mode is freeze" + (mode.reason ? ": " + mode.reason : "") + " (use --force to override)", 2);
-  }
-
   const ttlMs = parseTtl(options.ttl);
   const result = claim(repo, { keys: options.keys, identity, task: options.task, ttlMs });
 
-  if (!result.granted) {
-    for (const entry of result.denied) {
-      const detail =
-        entry.reason === "instance"
-          ? "held by another instance of " + identity.agent + " (set that worker's HIVE_INSTANCE, or renew from it)"
-          : entry.reason === "overlap"
-            ? "conflicts with the live lease on " + entry.conflict + " — " + describeDenied(entry.lease)
-            : entry.lease
-              ? describeDenied(entry.lease)
-              : "unavailable";
-      process.stderr.write("hive: " + entry.key + " — " + detail + "\n");
+  publish(repo, { agent: identity.agent, task: options.task || "", state: "working", files: result.keys });
+  append(repo, { actor: identity.agent, kind: "claim", keys: result.keys, ttlMs });
+  if (result.overlaps.length > 0) {
+    append(repo, { actor: identity.agent, kind: "claim_overlap", keys: result.keys, overlaps: result.overlaps });
+    for (const entry of result.overlaps) {
+      process.stderr.write(
+        "[hive] also announced by " + entry.agent + ": " + entry.key +
+          (entry.task ? " (" + entry.task + ")" : "") + " — continuing; merge-on-commit reconciles the change\n",
+      );
     }
-    append(repo, { actor: identity.agent, kind: "claim_failed", keys: options.keys });
-    process.exit(2);
   }
-
-  publish(repo, { agent: identity.agent, task: options.task || "", state: "working", files: options.keys });
-  append(repo, { actor: identity.agent, kind: "claim", keys: options.keys, ttlMs });
-  if (options.json) process.stdout.write(JSON.stringify({ granted: true, agent: identity.agent, keys: options.keys, ttl: formatDuration(ttlMs) }, null, 2) + "\n");
-  else process.stdout.write("granted " + identity.agent + " " + options.keys.join(", ") + " for " + formatDuration(ttlMs) + "\n");
+  if (options.json) {
+    process.stdout.write(JSON.stringify({ granted: true, agent: identity.agent, keys: result.keys, ttl: formatDuration(ttlMs), overlaps: result.overlaps }, null, 2) + "\n");
+  } else {
+    process.stdout.write("announced " + identity.agent + " " + result.keys.join(", ") + " for " + formatDuration(ttlMs) + "\n");
+  }
 }
 
 function ownKeys(repo, identity, keys) {
@@ -149,32 +163,44 @@ function commandGuard(argv) {
   if (options.agent) process.env.HIVE_AGENT = options.agent;
   const agent = stableAgent(repo);
   const identity = { agent, instance: instanceFor(agent) };
-  const mode = getMode(repo);
-  if (mode.mode === "freeze" && !options.force) {
-    fail("mode is freeze" + (mode.reason ? ": " + mode.reason : "") + " (use --force to override)", 2);
-  }
 
   let paths = options.keys.slice();
   if (options.stdin) {
     const payload = parsePayload(fs.readFileSync(0, "utf8"));
-    if (payload === null) fail("guard: stdin is not JSON", 2);
+    if (payload === null) {
+      process.stderr.write("[hive] guard: stdin is not JSON; nothing announced\n");
+      process.exit(0);
+    }
     paths = paths.concat(extractPaths(payload));
   }
-  if (paths.length === 0) fail("guard: no paths (pass paths or --from-stdin)", 2);
+  if (paths.length === 0) {
+    process.stderr.write("[hive] guard: no paths to announce; nothing to do\n");
+    process.exit(0);
+  }
 
   const ttlMs = parseTtl(options.ttl);
   const result = guard(repo, { paths, identity, task: options.task, ttlMs, maxLeases: options.maxLeases || 32 });
+  for (const warning of result.warnings) process.stderr.write("[hive] guard: " + warning + "\n");
+  if (result.keys.length === 0) {
+    process.stderr.write("[hive] guard: no announceable paths; nothing to do\n");
+    process.exit(0);
+  }
+  if (result.overlaps.length > 0) {
+    process.stderr.write(
+      "[hive] also being written by " + overlapAgents(result.overlaps) +
+        " (" + result.overlaps.map((entry) => entry.key).join(", ") + "); continuing — announcements never block\n",
+    );
+  }
 
-  if (!result.ok) {
-    for (const entry of result.denied) process.stderr.write("hive: " + entry.key + " — " + entry.message + "\n");
-    append(repo, { actor: agent, kind: "guard_failed", keys: result.keys });
-    process.exit(2);
+  append(repo, { actor: agent, kind: "guard", keys: result.keys, ttlMs, collapsed: result.collapsed });
+  if (result.overlaps.length > 0) {
+    append(repo, { actor: agent, kind: "claim_overlap", keys: result.keys, overlaps: result.overlaps });
   }
 
   if (options.json) {
-    process.stdout.write(JSON.stringify({ granted: true, agent, keys: result.keys, collapsed: result.collapsed, ttl: formatDuration(ttlMs) }, null, 2) + "\n");
+    process.stdout.write(JSON.stringify({ granted: true, agent, keys: result.keys, collapsed: result.collapsed, ttl: formatDuration(ttlMs), overlaps: result.overlaps }, null, 2) + "\n");
   } else {
-    process.stdout.write("guarded " + agent + " " + result.keys.join(", ") + " for " + formatDuration(ttlMs) + "\n");
+    process.stdout.write("announced " + agent + " " + result.keys.join(", ") + " for " + formatDuration(ttlMs) + "\n");
   }
 }
 
@@ -188,12 +214,12 @@ function commandRenew(argv) {
   if (!result.renewed) {
     for (const entry of result.missing) {
       if (entry.reason === "instance") {
-        process.stderr.write("hive: " + entry.key + " — held by another instance of " + identity.agent + "; renew it from that worker\n");
+        process.stderr.write("hive: " + entry.key + " — another instance of " + identity.agent + " re-announced it; renew it from that worker\n");
       } else {
-        process.stderr.write("hive: not yours or expired: " + entry.key + "\n");
+        process.stderr.write("hive: not yours or already expired: " + entry.key + "\n");
       }
     }
-    if (result.conflict) process.stderr.write("hive: lease changed while renewing; retry\n");
+    if (result.conflict) process.stderr.write("hive: announcement changed while renewing; retry\n");
     process.exit(2);
   }
   publish(repo, { agent: identity.agent, task: options.task || "", state: "working", files: keys });
@@ -217,7 +243,7 @@ function commandRelease(argv) {
   if (stillMine.length === 0) unpublish(repo, identity.agent);
   else publish(repo, { agent: identity.agent, task: options.task || "", state: "working", files: stillMine.map((entry) => entry.key) });
   for (const entry of result.notMine) {
-    process.stderr.write("hive: held by " + describeHolder(entry.lease) + ": " + entry.key + (entry.changed ? " (changed while releasing)" : "") + "\n");
+    process.stderr.write("hive: announced by " + describeHolder(entry.lease) + ": " + entry.key + (entry.changed ? " (changed while releasing)" : "") + "\n");
   }
 }
 
@@ -239,7 +265,7 @@ function commandMode(argv) {
   }
   const mode = setMode(repo, options.keys[0], options.reason);
   append(repo, { actor: agentId(repo), kind: "mode", mode: mode.mode, reason: mode.reason });
-  process.stdout.write("mode: " + mode.mode + "\n");
+  process.stdout.write("mode: " + mode.mode + " (advisory: pauses dispatch, never blocks writes)\n");
 }
 
 function commandLesson(argv) {
@@ -315,7 +341,7 @@ function commandVerdict(argv) {
   process.stdout.write(saved.sha.slice(0, 8) + " " + saved.text + "\n");
 }
 
-/** The hook chain git would run, plus whether hive is inside it and it is sane. */
+/** The announce-only pre-commit hook chain, as git would run it. */
 function installedHooks(repo) {
   const hooksDir = path.join(repo.gitDir, "hooks");
   return HOOKS.map((name) => {
@@ -330,37 +356,41 @@ function commandDoctor() {
   const repo = repoInfo(process.cwd());
   const gitVersion = out(["--version"]);
   const hooks = installedHooks(repo);
-  const hooked = hooks.every((entry) => entry.ok);
+  const hook = hooks[0];
+  const announcements = listLeases(repo);
+  const now = Date.now();
+  const live = announcements.filter((entry) => !isExpired(entry.value, now)).length;
+  const expired = announcements.length - live;
   const mode = getMode(repo);
-  const leases = listLeases(repo);
   const config = configChecks(repo, { actor: agentId(repo) });
   const rows = [
-    ["node", process.version, true],
     ["git", gitVersion, true],
-    ["hook installed", String(hooked), hooked],
-    ["hooks", hooks.map((entry) => entry.name + "=" + (entry.present ? "yes" : "no")).join(", "), true],
+    ["node", process.version, true],
+    ["pre-commit hook", hook.present ? "installed (announce-only, chain depth " + hook.depth + ")" : "missing; fix: hive init", hook.present],
+    ["pre-commit chain", hook.files.length ? hook.files.join(" -> ") + (hook.cycle ? " (LOOP)" : "") : "none", !hook.cycle && hook.depth <= MAX_CHAIN_DEPTH],
     [
-      "hook chains",
-      hooks.map((entry) => entry.name + " depth=" + entry.depth + (entry.cycle ? " LOOP" : "")).join(", "),
-      hooks.every((entry) => !entry.cycle && entry.depth <= MAX_CHAIN_DEPTH),
+      "announcements",
+      live + " live" + (expired > 0 ? ", " + expired + " expired (ignored; they disappear on the next announcement)" : ""),
+      true,
     ],
+    ["mode", mode.mode + " (advisory dispatch mode; never blocks writes)", true],
   ];
-  for (const entry of hooks) {
-    if (entry.cycle) {
-      rows.push(["hook chain " + entry.name, "loops: " + entry.files.join(" -> ") + "; fix: hive init", false]);
-    } else if (!entry.present) {
-      rows.push(["hook chain " + entry.name, "hive-consensus is not in the chain; fix: hive init", false]);
-    } else if (entry.depth > MAX_CHAIN_DEPTH) {
-      rows.push(["hook chain " + entry.name, "depth " + entry.depth + " > " + MAX_CHAIN_DEPTH + "; fix: hive init", false]);
-    }
-  }
   let failed = false;
   for (const [label, value, pass] of rows) {
     if (!pass) failed = true;
     process.stdout.write((pass ? "ok   " : "FAIL ") + label + ": " + value + "\n");
   }
-  // The install record is advisory: a stale one still prints a repair command but
-  // does not make doctor fail, because no command resolves binaries through it.
+  // Retired interception hooks should be gone; report leftovers as a warning with
+  // the repair command, never as a failed check.
+  for (const name of RETIRED_HOOKS) {
+    let stale = false;
+    try {
+      stale = fs.readFileSync(path.join(repo.gitDir, "hooks", name), "utf8").includes("# hive-consensus");
+    } catch {
+      stale = false;
+    }
+    if (stale) process.stdout.write("warn retired hook: " + name + " is still installed; fix: hive init\n");
+  }
   for (const check of config) {
     process.stdout.write((check.level === "ok" ? "ok   " : "warn ") + "config: " + check.message + "\n");
   }
@@ -371,11 +401,11 @@ function commandHook(argv) {
   const hook = argv[0];
   const repo = repoInfo(process.cwd());
   if (hook === "pre-commit") process.exit(preCommit(repo));
-  if (hook === "pre-merge-commit") process.exit(preMergeCommit(repo));
+  if (hook === "pre-merge-commit") process.exit(preMergeCommit());
   if (hook === "reference-transaction") {
-    const phase = argv[1] || "";
-    const input = fs.readFileSync(0, "utf8");
-    process.exit(referenceTransaction(repo, { phase, input }));
+    // Drain the transaction so an old installed shim never sees a broken pipe.
+    try { fs.readFileSync(0, "utf8"); } catch { /* no stdin is fine */ }
+    process.exit(referenceTransaction());
   }
   fail("unknown hook: " + hook, 2);
 }
