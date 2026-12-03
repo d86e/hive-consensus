@@ -110,6 +110,8 @@ test("doctor reports a healthy install", () => {
   const result = hive(dir, ["doctor"]);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /hook installed: true/);
+  assert.match(result.stdout, /pre-merge-commit=yes/);
+  assert.match(result.stdout, /reference-transaction=yes/);
 });
 
 test("verdict notes attach to a commit without changing it", () => {
@@ -134,14 +136,21 @@ test("a conflict id is claimable like a path", () => {
   assert.deepEqual(rows[0].files, ["conflict/6195547c6ba1"]);
 });
 
-test("a directory lease and a file lease in it coexist", () => {
+test("a directory lease excludes leases below it", () => {
   const dir = makeRepo();
   assert.equal(hive(dir, ["claim", "src"], { agent: "agent-A" }).status, 0);
+  const child = hive(dir, ["claim", "src/auth.ts"], { agent: "agent-B" });
+  assert.equal(child.status, 2);
+  assert.match(child.stderr, /conflicts with the live lease on src/);
+  assert.ok(git(dir, ["for-each-ref", "refs/hive/v1/lease", "--format=%(refname)"]).split("\n").every((ref) => ref === "refs/hive/v1/lease/src/__key__"));
+});
+
+test("a child lease excludes a lease on its parent directory", () => {
+  const dir = makeRepo();
   assert.equal(hive(dir, ["claim", "src/auth.ts"], { agent: "agent-B" }).status, 0);
-  const refs = git(dir, ["for-each-ref", "refs/hive/v1/lease", "--format=%(refname)"]).split("\n");
-  assert.equal(refs.length, 2);
-  assert.ok(refs.some((ref) => ref === "refs/hive/v1/lease/src/__key__"));
-  assert.ok(refs.some((ref) => ref === "refs/hive/v1/lease/src/auth.ts/__key__"));
+  const parent = hive(dir, ["claim", "src"], { agent: "agent-A" });
+  assert.equal(parent.status, 2);
+  assert.match(parent.stderr, /conflicts with the live lease on src\/auth.ts/);
 });
 
 test("a replaced pre-commit hook runs after hive, and not when hive blocks", () => {

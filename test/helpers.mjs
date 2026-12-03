@@ -58,7 +58,7 @@ export function readConfig(dir) {
 
 export function makeRepo() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hive-test-"));
-  git(dir, ["init", "-q", "."]);
+  git(dir, ["init", "-q", "-b", "main", "."]);
   git(dir, ["config", "user.email", "test@example.com"]);
   git(dir, ["config", "user.name", "Test"]);
   git(dir, ["config", "commit.gpgsign", "false"]);
@@ -170,3 +170,21 @@ export async function waitForParked(wrapperDir, timeoutMs = 8000) {
 }
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Absolute path of the real git binary (for tests that replace PATH). */
+export function realGit() {
+  return spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+}
+
+/** A PATH directory with the real git and nothing else (in particular no hive). */
+export function toolsWithoutHive(dir) {
+  const bin = path.join(dir, ".tools");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.symlinkSync(realGit(), path.join(bin, "git"));
+  return bin;
+}
+
+/** Run the real git by absolute path with a controlled environment. */
+export function runRealGit(dir, args, env = {}) {
+  return spawnSync(realGit(), args, { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } });
+}

@@ -5,6 +5,9 @@ import { ensureState } from "./repo.js";
 
 const MARKER = "# hive-consensus";
 
+/** Every hook hive installs, in the order git runs them for a commit. */
+export const HOOKS = ["pre-commit", "pre-merge-commit", "reference-transaction"];
+
 const SNIPPET = [
   "<!-- hive-consensus:start -->",
   "## Coordination (hive)",
@@ -30,62 +33,91 @@ const SNIPPET = [
  * hive is a gate, so it runs before any hook it replaced. merge-on-commit
  * installs itself the other way round (previous first, then itself), so in both
  * install orders the order is: hive -> merge-on-commit.
+ *
+ * An unresolvable CLI is fail-closed: the hook exits 1 with a repair command
+ * instead of letting the commit through unchecked. HIVE_DISABLE=1 is handled by
+ * the CLI itself (and recorded as a commit_bypass event); it cannot be used when
+ * the CLI cannot be resolved at all - use --no-verify for that one-off.
  */
+const SHIM = `#!/bin/sh
+# hive-consensus
+# Portable: the CLI is resolved at run time, never pinned to one machine.
+# Fail-closed: if it cannot be resolved, the hook refuses instead of skipping.
+
+run_hive() {
+  root=$(git rev-parse --show-toplevel 2>/dev/null) || root=
+  if [ -n "$root" ] && [ -x "$root/node_modules/.bin/hive-consensus" ]; then
+    "$root/node_modules/.bin/hive-consensus" hook __HOOK__ "$@"
+    return $?
+  fi
+  if [ -n "$root" ] && [ -x "$root/node_modules/.bin/hive" ]; then
+    "$root/node_modules/.bin/hive" hook __HOOK__ "$@"
+    return $?
+  fi
+  if command -v hive-consensus >/dev/null 2>&1; then
+    hive-consensus hook __HOOK__ "$@"
+    return $?
+  fi
+  if command -v hive >/dev/null 2>&1; then
+    hive hook __HOOK__ "$@"
+    return $?
+  fi
+  if command -v npx >/dev/null 2>&1; then
+    # --yes keeps the fallback non-interactive; npm noise is silenced so only
+    # the tool output is replayed. A failed download is not a skip: the gate
+    # stays closed and the user gets the repair command below.
+    output=$(npm_config_loglevel=silent npx --yes hive-consensus@latest hook __HOOK__ "$@" 2>&1)
+    status=$?
+    if [ "$status" -eq 0 ]; then
+      [ -n "$output" ] && echo "$output" >&2
+      return 0
+    fi
+    case "$output" in
+      *"[hive]"*)
+        echo "$output" >&2
+        return "$status"
+        ;;
+    esac
+    echo "[hive] npx could not run hive-consensus for the __HOOK__ hook (network or registry failure)." >&2
+    echo "[hive] fix: npm install --save-dev hive-consensus, then run: hive init" >&2
+    echo "[hive] refusing to skip the lease check (fail-closed); one-off override: git commit --no-verify" >&2
+    return 1
+  fi
+  echo "[hive] the __HOOK__ hook cannot run: hive-consensus is not in node_modules, not on PATH, and npx is unavailable." >&2
+  echo "[hive] fix: npm install --save-dev hive-consensus (or install it globally), then run: hive init" >&2
+  echo "[hive] refusing to skip the lease check (fail-closed); one-off override: git commit --no-verify" >&2
+  return 1
+}
+
+__BUFFER__
+run_hive "$@"__REDIRECT__
+status=$?
+if [ "$status" -ne 0 ]; then exit "$status"; fi
+previous="$(dirname "$0")/__HOOK__.hive-previous"
+if [ -x "$previous" ]; then
+  "$previous" "$@"__REDIRECT__
+  exit $?
+fi
+exit 0
+`;
+
 function shim(hookName) {
-  const lines = ["#!/bin/sh", MARKER];
-  lines.push("# Portable: the CLI is resolved at run time, never pinned to one machine.");
-  lines.push("");
-  lines.push("run_hive() {");
-  lines.push('  root=$(git rev-parse --show-toplevel 2>/dev/null) || root=');
-  lines.push('  if [ -n "$root" ] && [ -x "$root/node_modules/.bin/hive-consensus" ]; then');
-  lines.push('    "$root/node_modules/.bin/hive-consensus" hook ' + hookName + ' "$@"');
-  lines.push("    return $?");
-  lines.push("  fi");
-  lines.push('  if [ -n "$root" ] && [ -x "$root/node_modules/.bin/hive" ]; then');
-  lines.push('    "$root/node_modules/.bin/hive" hook ' + hookName + ' "$@"');
-  lines.push("    return $?");
-  lines.push("  fi");
-  lines.push("  if command -v hive-consensus >/dev/null 2>&1; then");
-  lines.push("    hive-consensus hook " + hookName + ' "$@"');
-  lines.push("    return $?");
-  lines.push("  fi");
-  lines.push("  if command -v hive >/dev/null 2>&1; then");
-  lines.push("    hive hook " + hookName + ' "$@"');
-  lines.push("    return $?");
-  lines.push("  fi");
-  lines.push("  if command -v npx >/dev/null 2>&1; then");
-  lines.push("    # --yes keeps the fallback non-interactive; npm noise is silenced so only");
-  lines.push("    # the tool's own output is replayed. A failed download must not block a");
-  lines.push("    # commit, so it degrades to the same skip as an absent install.");
-  lines.push('    output=$(npm_config_loglevel=silent npx --yes hive-consensus@latest hook ' + hookName + ' "$@" 2>&1)');
-  lines.push("    status=$?");
-  lines.push('    if [ "$status" -eq 0 ]; then');
-  lines.push('      [ -n "$output" ] && printf \'%s\\n\' "$output" >&2');
-  lines.push("      return 0");
-  lines.push("    fi");
-  lines.push('    case "$output" in');
-  lines.push('      *"[hive]"*)');
-  lines.push('        printf \'%s\\n\' "$output" >&2');
-  lines.push('        return "$status"');
-  lines.push("        ;;");
-  lines.push("    esac");
-  lines.push('    echo "hive-consensus could not be resolved through npx; skipping its pre-commit check" >&2');
-  lines.push("    return 0");
-  lines.push("  fi");
-  lines.push('  echo "hive-consensus not found; skipping its pre-commit check" >&2');
-  lines.push("  return 0");
-  lines.push("}");
-  lines.push("");
-  lines.push('run_hive "$@"');
-  lines.push("status=$?");
-  lines.push('if [ "$status" -ne 0 ]; then exit "$status"; fi');
-  lines.push('previous="$(dirname "$0")/' + hookName + '.hive-previous"');
-  lines.push('if [ -x "$previous" ]; then');
-  lines.push('  "$previous" "$@"');
-  lines.push("  exit $?");
-  lines.push("fi");
-  lines.push("exit 0");
-  return lines.join("\n") + "\n";
+  const referenceTransaction = hookName === "reference-transaction";
+  // reference-transaction receives the ref updates on stdin; buffer it so both
+  // hive and a chained previous hook see the same input.
+  const buffer = referenceTransaction
+    ? [
+        'stdin_copy="/tmp/hive-ref-tx.$$"',
+        'cat > "$stdin_copy" || { echo "[hive] cannot buffer the reference-transaction input; refusing (fail-closed)" >&2; exit 1; }',
+        "trap 'rm -f \"$stdin_copy\"' EXIT",
+      ].join("\n")
+    : "";
+  const redirect = referenceTransaction ? ' < "$stdin_copy"' : "";
+  // Function replacements: a plain replacement string would expand "$$" in the
+  // buffered stdin path to "$".
+  return SHIM.replaceAll("__HOOK__", hookName)
+    .replace("__BUFFER__", () => buffer)
+    .replaceAll("__REDIRECT__", () => redirect);
 }
 
 function installHook(hooksDir, hookName, force) {
@@ -139,12 +171,12 @@ function ensureIgnored(repo) {
 }
 
 /**
- * Install the hook, directories, the AGENTS.md section and the portable install
+ * Install the hooks, directories, the AGENTS.md section and the portable install
  * record. Idempotent. --pin is the only way an absolute path reaches config.json.
  */
 export function init(repo, { force = false, pin = null } = {}) {
   ensureState(repo);
-  const results = [installHook(path.join(repo.gitDir, "hooks"), "pre-commit", force)];
+  const results = HOOKS.map((hookName) => installHook(path.join(repo.gitDir, "hooks"), hookName, force));
   const agents = ensureAgentsSection(repo);
   const ignored = ensureIgnored(repo);
   const config = writeConfig(repo, { pin });

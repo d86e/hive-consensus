@@ -44,15 +44,28 @@ export function formatDuration(ms) {
   return minutes > 0 ? minutes + "m" + String(seconds).padStart(2, "0") + "s" : seconds + "s";
 }
 
-/** The lease for a path: the path itself, else the closest parent directory. */
-export function findLeaseFor(repo, path, leases = listLeases(repo)) {
-  const parts = path.split("/").filter(Boolean);
-  for (let i = parts.length; i > 0; i--) {
-    const key = toRefKey(parts.slice(0, i).join("/"));
-    const hit = leases.find((lease) => lease.key === key);
-    if (hit) return hit;
+/**
+ * True when two keys are the same path or one is a directory ancestor of the
+ * other. `src` and `src/auth.ts` are related; `src/auth.ts` and `src/db.ts`
+ * are not. Comparison is segment-wise, so "srcfoo" never matches "src".
+ */
+export function relatedKeys(a, b) {
+  return a === b || a.startsWith(b + "/") || b.startsWith(a + "/");
+}
+
+/**
+ * Every lease that covers a file path: the exact key and every ancestor
+ * directory (a directory lease on src covers src/auth.ts). Unlike a
+ * closest-match lookup, this never hides a parent lease behind a child one.
+ */
+export function leasesCovering(path, leases = []) {
+  let key;
+  try {
+    key = toRefKey(path);
+  } catch {
+    return [];
   }
-  return null;
+  return leases.filter((entry) => entry.value && (entry.key === key || key.startsWith(entry.key + "/")));
 }
 
 export function listLeases(repo) {
@@ -77,6 +90,7 @@ export function claim(repo, { keys, identity, task, intent, ttlMs = DEFAULT_TTL_
   const agent = identity.agent;
   for (let attempt = 0; attempt < 5; attempt++) {
     const now = Date.now();
+    const live = listLeases(repo);
     const updates = [];
     const denied = [];
 
@@ -87,6 +101,19 @@ export function claim(repo, { keys, identity, task, intent, ttlMs = DEFAULT_TTL_
       const current = entry.value;
       if (current && !isExpired(current, now) && !isMine(current, identity)) {
         denied.push({ key, lease: current, reason: current.agent === agent ? "instance" : "holder" });
+        continue;
+      }
+      // A lease on src and a lease on src/auth.ts are mutually exclusive: a
+      // directory lease means the directory, not just that exact ref.
+      let overlap = null;
+      for (const other of live) {
+        if (!other.value || other.key === key || !relatedKeys(key, other.key)) continue;
+        if (isExpired(other.value, now) || isMine(other.value, identity)) continue;
+        overlap = other;
+        break;
+      }
+      if (overlap) {
+        denied.push({ key, lease: overlap.value, reason: "overlap", conflict: overlap.key });
         continue;
       }
       updates.push({

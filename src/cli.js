@@ -10,7 +10,7 @@ import { getMode, setMode } from "./mode.js";
 import { add as addLesson, list as listLessons, recall } from "./lessons.js";
 import { append } from "./events.js";
 import { extractPaths, guard, parsePayload } from "./guard.js";
-import { preCommit } from "./hooks.js";
+import { preCommit, preMergeCommit, referenceTransaction } from "./hooks.js";
 import { addVerdict, listVerdicts, showVerdict } from "./verdict.js";
 import { VERSION, configChecks } from "./config.js";
 
@@ -116,9 +116,11 @@ function commandClaim(argv) {
       const detail =
         entry.reason === "instance"
           ? "held by another instance of " + identity.agent + " (set that worker's HIVE_INSTANCE, or renew from it)"
-          : entry.lease
-            ? describeDenied(entry.lease)
-            : "unavailable";
+          : entry.reason === "overlap"
+            ? "conflicts with the live lease on " + entry.conflict + " — " + describeDenied(entry.lease)
+            : entry.lease
+              ? describeDenied(entry.lease)
+              : "unavailable";
       process.stderr.write("hive: " + entry.key + " — " + detail + "\n");
     }
     append(repo, { actor: identity.agent, kind: "claim_failed", keys: options.keys });
@@ -308,11 +310,21 @@ function commandVerdict(argv) {
   process.stdout.write(saved.sha.slice(0, 8) + " " + saved.text + "\n");
 }
 
+const HOOKS = ["pre-commit", "pre-merge-commit", "reference-transaction"];
+
+function installedHooks(repo) {
+  return HOOKS.map((name) => {
+    const file = path.join(repo.gitDir, "hooks", name);
+    const ok = fs.existsSync(file) && fs.readFileSync(file, "utf8").includes("# hive-consensus");
+    return { name, ok };
+  });
+}
+
 function commandDoctor() {
   const repo = repoInfo(process.cwd());
   const gitVersion = out(["--version"]);
-  const hook = path.join(repo.gitDir, "hooks", "pre-commit");
-  const hooked = fs.existsSync(hook) && fs.readFileSync(hook, "utf8").includes("# hive-consensus");
+  const hooks = installedHooks(repo);
+  const hooked = hooks.every((entry) => entry.ok);
   const mode = getMode(repo);
   const leases = listLeases(repo);
   const config = configChecks(repo, { actor: agentId(repo) });
@@ -320,6 +332,7 @@ function commandDoctor() {
     ["node", process.version, true],
     ["git", gitVersion, true],
     ["hook installed", String(hooked), hooked],
+    ["hooks", hooks.map((entry) => entry.name + "=" + (entry.ok ? "yes" : "no")).join(", "), true],
     ["mode", mode.mode, true],
     ["active leases", String(leases.filter((entry) => !isExpired(entry.value)).length), true],
   ];
@@ -337,8 +350,16 @@ function commandDoctor() {
 }
 
 function commandHook(argv) {
-  if (argv[0] === "pre-commit") process.exit(preCommit(repoInfo(process.cwd())));
-  fail("unknown hook: " + argv[0], 2);
+  const hook = argv[0];
+  const repo = repoInfo(process.cwd());
+  if (hook === "pre-commit") process.exit(preCommit(repo));
+  if (hook === "pre-merge-commit") process.exit(preMergeCommit(repo));
+  if (hook === "reference-transaction") {
+    const phase = argv[1] || "";
+    const input = fs.readFileSync(0, "utf8");
+    process.exit(referenceTransaction(repo, { phase, input }));
+  }
+  fail("unknown hook: " + hook, 2);
 }
 
 export function run(argv) {

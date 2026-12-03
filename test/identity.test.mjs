@@ -132,7 +132,8 @@ test("HIVE_DISABLE records a commit_bypass event", () => {
   const result = commitWith(dir, "B edit", { HIVE_AGENT: "agent-B", HIVE_DISABLE: "1" });
   assert.equal(result.status, 0, result.stderr);
   const bypass = readEvents(dir).filter((event) => event.kind === "commit_bypass");
-  assert.equal(bypass.length, 1);
-  assert.equal(bypass[0].reason, "HIVE_DISABLE");
-  assert.ok(bypass[0].paths.includes("src/auth.ts"), JSON.stringify(bypass[0].paths));
+  const indexBypass = bypass.filter((event) => event.op === "commit");
+  assert.equal(indexBypass.length, 1);
+  assert.equal(indexBypass[0].reason, "HIVE_DISABLE");
+  assert.ok(indexBypass[0].paths.includes("src/auth.ts"), JSON.stringify(indexBypass[0].paths));
 });

@@ -107,9 +107,11 @@ export function guard(repo, { paths, identity, task, ttlMs = DEFAULT_TTL_MS, max
         message:
           entry.reason === "instance"
             ? "held by another instance of " + identity.agent + " (same HIVE_AGENT, different HIVE_INSTANCE)"
-            : entry.lease
-              ? describeDenied(entry.lease)
-              : "lease unavailable, retry",
+            : entry.reason === "overlap"
+              ? "conflicts with the live lease on " + entry.conflict + " — " + describeDenied(entry.lease)
+              : entry.lease
+                ? describeDenied(entry.lease)
+                : "lease unavailable, retry",
       })),
     };
   }
