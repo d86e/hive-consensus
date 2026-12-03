@@ -34,7 +34,7 @@ function wrapperPath(dir) {
 
 test("renew extends the expiry and keeps the lease exclusive", () => {
   const dir = makeRepo();
-  assert.equal(hive(dir, ["claim", "src/auth.ts", "--ttl", "1s"], { agent: "agent-A" }).status, 0);
+  assert.equal(hive(dir, ["claim", "src/auth.ts", "--ttl", "10s"], { agent: "agent-A" }).status, 0);
   const before = readLease(dir, "src/auth.ts");
   const renewed = hive(dir, ["renew", "src/auth.ts", "--ttl", "1h"], { agent: "agent-A" });
   assert.equal(renewed.status, 0, renewed.stderr);

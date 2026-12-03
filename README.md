@@ -49,7 +49,7 @@ Nothing in git knows that someone else is working. There is no "who is doing wha
 ## Install
 
 ```bash
-npx hive-consensus init        # installs the pre-commit hook, creates .hive/, appends AGENTS.md
+npx hive-consensus init        # installs the three hooks, creates .hive/, appends AGENTS.md
 npx hive-consensus doctor      # checks git, the hook, the mode and the install record
 ```
 
@@ -58,7 +58,7 @@ npx hive-consensus doctor      # checks git, the hook, the mode and the install 
 `hive init` writes `.hive/config.json` — a portable record, not coordination state:
 
 ```json
-{ "schemaVersion": 2, "hive": "hive-consensus", "version": "1.3.0", "installedAt": "2026-12-04T00:00:00.000Z" }
+{ "schemaVersion": 2, "hive": "hive-consensus", "version": "1.4.0", "installedAt": "2026-12-04T00:00:00.000Z" }
 ```
 
 It stores no node or checkout path, so it is safe to commit: a clone or a global
@@ -68,10 +68,12 @@ paths) are migrated in place on the next read and recorded as a `migrate` event;
 `hive init --pin <path>` is the explicit opt-in — `hive doctor` then reminds you
 that the repository needs a re-init on another machine.
 
-The installed pre-commit hook is portable too: it resolves hive-consensus at commit
-time (repository `node_modules/.bin`, then PATH, then `npx --yes hive-consensus@latest`)
-instead of embedding the installing machine's paths, and skips with a hint rather
-than blocking when nothing can run it.
+The installed hooks are portable too: they resolve hive-consensus at hook time
+(repository `node_modules/.bin`, then PATH, then `npx --yes hive-consensus@latest`)
+instead of embedding the installing machine's paths. When none of them works they
+**fail closed** with a repair command — a repository whose hooks cannot run is not
+silently unprotected. `hive init` installs three hooks: `pre-commit`,
+`pre-merge-commit` and `reference-transaction`.
 
 ## 60-second demo
 
@@ -90,7 +92,7 @@ HIVE_AGENT=agent-B hive board
 # agent-A  working  refactor auth  src/auth.ts  2s ago
 ```
 
-And the part that makes it stick: **the pre-commit hook refuses commits to a path you do not hold.**
+And the part that makes it stick: **the hooks refuse commits and branch updates that touch a path you do not hold.**
 
 ```bash
 HIVE_AGENT=agent-B git commit -am "also refactor auth"
@@ -98,7 +100,26 @@ HIVE_AGENT=agent-B git commit -am "also refactor auth"
 # [hive] commit refused. Wait for expiry, use another path, or set HIVE_DISABLE=1 to override.
 ```
 
-Enforcement needs an identity: export HIVE_AGENT (or run git config hive.agent). With no identity the hook warns and allows the commit — blocking a human by default would be hostile.
+Enforcement needs an identity: export HIVE_AGENT (or run git config hive.agent). With
+no identity the hooks are conditionally fail-closed — a commit is refused only when a
+live lease covers one of its paths; an untended repository with no leases still
+accepts ordinary commits. Workers that share one agent name (a shared runner identity)
+must each set a distinct **HIVE_INSTANCE**: leases are owned by the (agent, instance)
+pair, so two workers with the same agent name no longer overwrite or vouch for each
+other.
+
+### What the hooks cover
+
+| Operation | Hook | Refused when a path in it is leased to someone else |
+| --- | --- | --- |
+| `git commit`, `--amend`, partial commit | pre-commit | yes |
+| merge that creates a merge commit | pre-merge-commit | yes |
+| fast-forward merge | reference-transaction | yes |
+| cherry-pick, revert, rebase | reference-transaction | yes |
+| any other branch ref update (reset, branch -f) | reference-transaction | yes |
+
+A directory lease covers everything below it: a lease on `src` excludes a lease or a
+commit on `src/auth.ts`, and vice versa.
 
 ## Judge and CI
 
@@ -125,10 +146,18 @@ hive mode free
 
 A lease is a JSON blob in refs/hive/v1/lease/<path>. Claiming is a compare-and-swap:
 
-1. read the current lease;
-2. if it is live and owned by someone else, refuse (exit 2);
-3. otherwise take the ref with git update-ref <ref> <new> <old>, where old is what you just read (all zeros when the ref does not exist);
+1. read the current lease **once**, sha and blob together;
+2. if it is live and owned by another identity, refuse (exit 2); a live lease on a
+   parent directory (or on a child path, when claiming the directory) also refuses —
+   a lease on src covers src/*;
+3. otherwise take the ref with git update-ref <ref> <new> <old>, where old is the sha
+   from that same read (all zeros when the ref does not exist), so a lease reclaimed
+   in between makes the transaction fail instead of being overwritten;
 4. several paths are claimed in one update-ref --stdin transaction, so it is all-or-nothing.
+
+renew and release are compare-and-swaps too: renew rewrites expiresAt against the sha
+it read, and release deletes with `git update-ref -d <ref> <old-sha>`. A stale holder
+therefore cannot extend, overwrite or delete a lease that another agent has taken over.
 
 Keys are encoded into the ref path with a fixed leaf component: a lease on src/auth.ts
 lives at refs/hive/v1/lease/src/auth.ts/__key__. The leaf is what keeps a lease on a
@@ -150,13 +179,19 @@ Both tools install .git/hooks/pre-commit, and they are designed to run in this o
 
 hive init prepends itself to the hook it replaces; merge-on-commit appends itself after
 the hook it replaces. Whichever you install second, the order is the same, and removing
-one leaves the other working.
+one leaves the other working. hive additionally installs pre-merge-commit and
+reference-transaction hooks; a previous hook of either name is chained after hive, and
+the reference-transaction input is replayed to it.
 
 ## Limits
 
 - **Not a mutual-exclusion primitive.** Leases expire; a slow agent can outlive its lease.
 - **Single machine by default.** Refs travel with git push, but nothing fetches automatically.
-- **The hook is bypassable** (--no-verify, IDE commits via libgit2). hive doctor and hive board are the audit trail.
+- **Identity must be unique per worker.** Use one HIVE_AGENT per worker; if a runner
+  must reuse one agent name, give each worker a distinct HIVE_INSTANCE. Leases are
+  owned by the (agent, instance) pair.
+- **The hooks are bypassable** (--no-verify, IDE commits via libgit2, directly pushed
+  refs). hive doctor and hive board are the audit trail.
 - **Lessons are text.** No embeddings, no ranking beyond scope match and recency.
 
 ## Design notes

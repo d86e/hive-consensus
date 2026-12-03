@@ -49,7 +49,7 @@ git 完全不知道别人在干活：没有"谁在做什么"，没有"我能不�
 ## 安装
 
 ```bash
-npx hive-consensus init        # 装 pre-commit 钩子、建 .hive/、往 AGENTS.md 追加说明
+npx hive-consensus init        # 装三个钩子、建 .hive/、往 AGENTS.md 追加说明
 npx hive-consensus doctor      # 检查 git、钩子、当前模式和安装记录
 ```
 
@@ -58,7 +58,7 @@ npx hive-consensus doctor      # 检查 git、钩子、当前模式和安装记�
 `hive init` 会写 `.hive/config.json`——一份可移植的记录，不是协调状态：
 
 ```json
-{ "schemaVersion": 2, "hive": "hive-consensus", "version": "1.3.0", "installedAt": "2026-12-04T00:00:00.000Z" }
+{ "schemaVersion": 2, "hive": "hive-consensus", "version": "1.4.0", "installedAt": "2026-12-04T00:00:00.000Z" }
 ```
 
 里面不写 node 路径、也不写 checkout 路径，所以可以放心提交：换一次 clone 或用全局
@@ -67,9 +67,11 @@ npx hive-consensus doctor      # 检查 git、钩子、当前模式和安装记�
 本机路径时，`hive init --pin <path>` 是唯一的显式入口——之后 `hive doctor` 会提醒：
 换一台机器需要重新 init。
 
-装好的 pre-commit 钩子同样是可移植的：提交时才解析 hive-consensus（仓库内
+装好的钩子同样是可移植的：钩子运行时才解析 hive-consensus（仓库内
 `node_modules/.bin` → PATH → `npx --yes hive-consensus@latest`），而不是写入安装
-机器的绝对路径；全都解析不到时只提示、不阻塞提交。
+机器的绝对路径。全都解析不到时**拒绝（fail-closed）**并给出修复命令——钩子跑不起来
+的仓库不会被静默放行。`hive init` 会安装三个钩子：`pre-commit`、
+`pre-merge-commit`、`reference-transaction`。
 
 ## 60 秒体验
 
@@ -88,7 +90,7 @@ HIVE_AGENT=agent-B hive board
 # agent-A  working  重构 auth  src/auth.ts  2s ago
 ```
 
-真正让它"跑得起来"的是：**pre-commit 钩子会拒绝提交你没持有的路径。**
+真正让它"跑得起来"的是：**钩子会拒绝提交或分支更新里你没持有的路径。**
 
 ```bash
 HIVE_AGENT=agent-B git commit -am "我也来重构 auth"
@@ -96,7 +98,23 @@ HIVE_AGENT=agent-B git commit -am "我也来重构 auth"
 # [hive] commit refused. Wait for expiry, use another path, or set HIVE_DISABLE=1 to override.
 ```
 
-强制需要身份：export HIVE_AGENT（或 git config hive.agent）。没有身份时钩子只警告并放行——默认拦住人类是敌意设计。
+强制需要身份：export HIVE_AGENT（或 git config hive.agent）。没有身份时钩子**条件拒绝**——
+只有当这次提交的路径被某个 live 租约覆盖时才拒绝；没有租约的普通仓库照常提交。多个
+worker 共用同一个 agent 名（例如共享的 runner 身份）时，必须各自设置不同的
+**HIVE_INSTANCE**：租约属于 (agent, instance) 对，同名不同实例的 worker 不再互相覆盖、
+也不再互相"作证"。
+
+### 钩子覆盖哪些操作
+
+| 操作 | 钩子 | 路径被别人持有时是否拒绝 |
+| --- | --- | --- |
+| `git commit`、`--amend`、部分提交 | pre-commit | 是 |
+| 生成 merge commit 的 merge | pre-merge-commit | 是 |
+| fast-forward merge | reference-transaction | 是 |
+| cherry-pick、revert、rebase | reference-transaction | 是 |
+| 其它分支 ref 更新（reset、branch -f） | reference-transaction | 是 |
+
+目录租约覆盖其下所有路径：`src` 的租约与 `src/auth.ts` 上的租约/提交互斥，反过来也一样。
 
 ## 判定与 CI
 
@@ -121,10 +139,16 @@ hive mode free
 
 租约就是 refs/hive/v1/lease/<path> 里一个 JSON blob，认领是一次 CAS：
 
-1. 读当前租约；
-2. 还活着且属于别人 → 拒绝（退出码 2）；
-3. 否则用 git update-ref <ref> <new> <old> 拿下，old 就是刚读到的值（不存在则为全零）；
+1. **只读一次**当前租约（sha 和 blob 一起拿）；
+2. 还活着且属于别的身份 → 拒绝（退出码 2）；父目录（或正在认领目录时的子路径）上有
+   别人的 live 租约也拒绝——`src` 的租约覆盖 `src/*`；
+3. 否则用 git update-ref <ref> <new> <old> 拿下，old 就是同一次读取得到的 sha
+   （不存在则为全零）；这样窗口内被别人回收的租约会让事务失败，而不是被覆盖；
 4. 多个路径在同一个 update-ref --stdin 事务里提交，要么全拿，要么全不拿。
+
+renew 和 release 也是 CAS：renew 用读到的 sha 重写 expiresAt，release 用
+`git update-ref -d <ref> <old-sha>` 删除。因此过期的旧持有者既不能续期、覆盖，也不能
+删掉别人刚接手的租约。
 
 key 会带一个固定的叶子段写进 ref 路径：src/auth.ts 的租约落在
 refs/hive/v1/lease/src/auth.ts/__key__。这个叶子段是为了避免"目录的租约"和"目录里文件的租约"
@@ -144,13 +168,17 @@ refs/hive/v1/lease/src/auth.ts/__key__。这个叶子段是为了避免"目录�
 2. **merge-on-commit** —— 对陈旧内容做三方合并，再让提交继续。
 
 hive init 会把自己插到被替换钩子的前面，merge-on-commit 会把自己接在后面。无论先装哪个，
-顺序都一样；卸掉其中一个，另一个仍然可用。
+顺序都一样；卸掉其中一个，另一个仍然可用。hive 另外安装 pre-merge-commit 与
+reference-transaction 钩子；同名旧钩子会被接到 hive 之后，reference-transaction 的
+stdin 会缓存后重新喂给它。
 
 ## 限制
 
 - **不是互斥原语**：租约会过期，慢 agent 可能活过自己的租约。
 - **默认单机**：ref 会随 git push 走，但没人自动 fetch。
-- **钩子可绕过**（--no-verify、IDE 的 libgit2 提交）：hive doctor 和 hive board 是审计口。
+- **身份必须按 worker 唯一**：每个 worker 用自己的 HIVE_AGENT；若 runner 必须复用同一个
+  agent 名，就给每个 worker 不同的 HIVE_INSTANCE。租约属于 (agent, instance) 对。
+- **钩子可绕过**（--no-verify、IDE 的 libgit2 提交、直接 push ref）：hive doctor 和 hive board 是审计口。
 - **教训只是文本**：没有向量、没有排序，只有 scope 匹配和时效。
 
 ## 设计说明

@@ -38,4 +38,13 @@ jobs:
           node "$GITHUB_WORKSPACE/bin/hive.js" init
           node "$GITHUB_WORKSPACE/bin/hive.js" doctor
           HIVE_AGENT=ci node "$GITHUB_WORKSPACE/bin/hive.js" claim src/auth.ts --task ci
-          sh -n .git/hooks/pre-commit
+          for hook in pre-commit pre-merge-commit reference-transaction; do
+            sh -n ".git/hooks/$hook"
+          done
+          # The gate must refuse, not skip, a commit to a path leased to another agent.
+          echo "tamper" >> src/auth.ts
+          git add -A
+          if HIVE_AGENT=other git commit -qm blocked; then
+            echo "expected the hook to refuse a commit to a leased path" >&2
+            exit 1
+          fi

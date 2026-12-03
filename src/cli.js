@@ -18,7 +18,7 @@ const USAGE = [
   "hive-consensus " + VERSION,
   "",
   "USAGE",
-  "  hive init [--force] [--pin <path>]        install the pre-commit hook and .hive/",
+  "  hive init [--force] [--pin <path>]        install the hooks and .hive/",
   "  hive claim <path...> [--task T] [--ttl 5m]  claim paths (exit 2 when held)",
   "  hive guard <path...> [--from-stdin] [--ttl 5m] [--max-leases 32]",
   "                                            pre-tool-use gate: claim on demand, exit 2 to block",

@@ -4,6 +4,68 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-04
+
+Consensus hardening: fixes the 7 BLOCKERs and the M1 MAJOR from
+`docs/CONSENSUS-AUDIT.md`. Each batch landed with its own tests and a full suite run.
+
+### Fixed
+
+- **B1 — renew works again.** A lease is read once and the renewal is a
+  compare-and-swap against that sha instead of writing `old = zeros` ("the ref must
+  not exist"), which made every `hive renew` fail with exit 2 and silently turned
+  every lease into a hard 5-minute TTL. A renewal that loses the CAS reports the
+  conflict instead of overwriting the newer lease.
+- **B2 — release is a compare-and-swap delete.** `git update-ref -d <ref> <old-sha>`
+  is used with the sha that proved ownership, so a stale holder can no longer delete
+  a lease another agent has just taken over (which used to strip the new holder of
+  its protection while it was working).
+- **M1 — one read, one CAS in claim.** The claim CAS old value comes from the same
+  read that decided the lease was free, closing the double-grant window when an
+  expired lease is reclaimed concurrently.
+- **B3 — a missing identity no longer fails open.** The hooks resolve `HIVE_AGENT`
+  then `git config hive.agent` (the config fallback was unreachable before) and, with
+  neither set, refuse only when a live lease covers a checked path; a repository with
+  no leases still accepts ordinary commits. `HIVE_DISABLE=1` allows and records a
+  `commit_bypass` event.
+- **B4 — shared identities no longer erase mutual exclusion.** Leases are owned by an
+  (agent, instance) pair: `HIVE_INSTANCE` distinguishes several workers that share one
+  `HIVE_AGENT`. Claim refuses a live lease held by another instance instead of
+  silently overwriting it, the guard only treats a lease as self-held for the same
+  identity, and the hooks compare identity (not the agent string alone).
+- **B5 — directory leases have coverage semantics.** Claim checks ancestor and
+  descendant leases (claiming `src/auth.ts` while another agent holds `src` fails, and
+  the reverse), and the hooks consider every covering lease instead of the closest
+  one, so a child lease can no longer hide its parent.
+- **B6 — merge/cherry-pick/revert/rebase are gated.** `hive init` installs
+  `pre-merge-commit` and a `reference-transaction` hook in addition to `pre-commit`.
+  The reference-transaction hook checks the changed paths of every `refs/heads/*`
+  update in its `prepared` phase, covering fast-forward merges, cherry-pick, revert
+  and rebase (which run no pre-commit hook).
+- **B7 — an unresolvable hook CLI fails closed.** The portable hook keeps resolving
+  repository node_modules → PATH → `npx --yes hive-consensus@latest`, but when none of
+  them works it exits 1 with a repair command instead of skipping the check. A failed
+  npx download is likewise an error, not a skip.
+
+### Changed
+
+- `hive init` installs three hooks instead of one; `hive doctor` checks all three and
+  prints a `hooks` row.
+- The reference-transaction hook buffers stdin and replays it to a chained previous
+  hook, so replacing another tool hook keeps it working.
+- SPEC: claim algorithm (single read, coverage), lease state machine, identity and
+  instance resolution, hook matrix, event kinds (`guard`, `guard_failed`,
+  `commit_bypass`), and fail-closed hook resolution.
+
+### Added
+
+- Tests: renew TTL extension and renew CAS race; release survives a concurrent
+  takeover; 8-process concurrent claims (no double grant); concurrent expired-lease
+  reclaim; identity-missing refusals/allowances; git-config identity; two workers
+  sharing `HIVE_AGENT`; same-worker re-claim; `commit_bypass` event; directory/file
+  containment in claim and hooks; refused non-fast-forward merge, fast-forward merge,
+  cherry-pick, revert and rebase; fail-closed hook resolution at commit time.
+  25 new tests (49 total).
 ## [1.3.0] - 2026-12-04
 
 ### Changed
@@ -103,6 +165,7 @@ All notable changes to this project are documented here. The format follows
 - hive doctor: checks node, git, hook installation, mode and active leases.
 - Local telemetry in .hive/events.jsonl (gitignored).
 
+[1.4.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.4.0
 [1.3.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.3.0
 [1.2.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.2.0
 [1.1.2]: https://github.com/d86e/hive-consensus/releases/tag/v1.1.2
