@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-03
+
+### Added
+
+- hive verdict <sha> --result pass|fail [--note text]: attach a test verdict to a
+  commit as a git note (refs/notes/hive/verdict), plus hive verdict show/list.
+- hive mode integrates with the judge convention: fail -> freeze, pass -> free.
+- Conflict records can be claimed with the same primitive: hive claim conflict/<id>.
+- SPEC: verdict section and the judge convention.
+
 ## [1.0.0] - 2026-12-03
 
 ### Added
@@ -19,4 +29,5 @@ All notable changes to this project are documented here. The format follows
 - hive doctor: checks node, git, hook installation, mode and active leases.
 - Local telemetry in .hive/events.jsonl (gitignored).
 
+[1.1.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.1.0
 [1.0.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.0.0

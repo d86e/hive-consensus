@@ -43,6 +43,8 @@ Nothing in git knows that someone else is working. There is no "who is doing wha
 | hive mode freeze --reason "tests red" | stop new claims until the pipeline recovers |
 | hive lesson add --scope "src/**" --evidence <sha> "..." | record something learned |
 | hive recall src/auth.ts | what earlier agents learned about this path |
+| hive verdict <sha> --result pass\|fail --note "..." | attach a test verdict to a commit, in git notes |
+| hive claim conflict/<id> | take ownership of a merge conflict recorded by merge-on-commit |
 
 ## Install
 
@@ -77,6 +79,27 @@ HIVE_AGENT=agent-B git commit -am "also refactor auth"
 ```
 
 Enforcement needs an identity: export HIVE_AGENT (or run git config hive.agent). With no identity the hook warns and allows the commit — blocking a human by default would be hostile.
+
+## Judge and CI
+
+The test runner is not part of hive: CI (or a judge agent) records the verdict on the
+commit and flips the mode. Nothing writes code, nothing rewrites history — a verdict
+is a git note, the mode is one ref.
+
+~~~bash
+if npm test; then
+  hive verdict HEAD --result pass
+else
+  hive verdict HEAD --result fail --note "see CI job 4712"
+  hive mode freeze --reason "red build"
+fi
+~~~
+
+Clear the freeze once the tree is green again:
+
+~~~bash
+hive mode free
+~~~
 
 ## How claim works
 

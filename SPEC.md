@@ -126,7 +126,25 @@ Every command appends one JSON line to .hive/events.jsonl (best effort; never fa
 kind is one of claim, claim_failed, renew, release, mode, lesson, commit_blocked.
 The file is local telemetry: it is gitignored and not part of the protocol state.
 
-## 9. Lessons
+## 9. Verdicts
+
+A test verdict is a git note under refs/notes/hive/verdict, attached to a commit
+without changing its tree or its history:
+
+~~~bash
+hive verdict <sha> --result pass|fail [--note text]
+hive verdict show [<sha>]
+hive verdict list
+~~~
+
+The note body is pass or fail, optionally followed by ": " and free text. The
+verdict is advisory: hive never blocks a commit because of it. A judge (CI or an
+agent) is expected to combine it with the mode:
+
+- fail -> hive mode freeze --reason <text>
+- pass -> hive mode free (when the tree is green again)
+
+## 10. Lessons
 
 One file per lesson under .hive/lessons/, named <iso-timestamp>-<hash>.md:
 
@@ -143,13 +161,13 @@ status is hypothesis, confirmed, stale or promoted. Only confirmed and promoted
 lessons are returned by recall with a ranking bonus; stale lessons are never
 returned. scope accepts comma-separated globs where ** matches across directories.
 
-## 10. Requirements
+## 11. Requirements
 
 - git >= 2.40 (update-ref --stdin transactions; merge-tree in the companion tool).
 - A filesystem with atomic rename (any POSIX filesystem).
 - No network access is required or attempted.
 
-## 11. Security
+## 12. Security
 
 - The hook runs with the privileges of whoever runs git commit.
 - Leases are advisory: a malicious actor can push refs directly.

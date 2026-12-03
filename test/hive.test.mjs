@@ -109,3 +109,25 @@ test("doctor reports a healthy install", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /hook installed: true/);
 });
+
+test("verdict notes attach to a commit without changing it", () => {
+  const dir = makeRepo();
+  const before = git(dir, ["rev-parse", "HEAD"]);
+  const added = hive(dir, ["verdict", "HEAD", "--result", "fail", "--note", "2 tests"]);
+  assert.equal(added.status, 0, added.stderr);
+  assert.match(added.stdout, /fail: 2 tests/);
+  assert.equal(git(dir, ["rev-parse", "HEAD"]), before);
+
+  const shown = hive(dir, ["verdict", "show"]);
+  assert.match(shown.stdout, /fail: 2 tests/);
+  const listed = hive(dir, ["verdict", "list"]);
+  assert.match(listed.stdout, /fail/);
+});
+
+test("a conflict id is claimable like a path", () => {
+  const dir = makeRepo();
+  assert.equal(hive(dir, ["claim", "conflict/6195547c6ba1"], { agent: "agent-A" }).status, 0);
+  assert.equal(hive(dir, ["claim", "conflict/6195547c6ba1"], { agent: "agent-B" }).status, 2);
+  const rows = board(dir);
+  assert.deepEqual(rows[0].files, ["conflict/6195547c6ba1"]);
+});

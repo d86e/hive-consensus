@@ -9,6 +9,7 @@ import { getMode, setMode } from "./mode.js";
 import { add as addLesson, list as listLessons, recall } from "./lessons.js";
 import { append } from "./events.js";
 import { preCommit } from "./hooks.js";
+import { addVerdict, listVerdicts, showVerdict } from "./verdict.js";
 
 const VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -25,6 +26,8 @@ const USAGE = [
   "  hive lesson add --scope G [--evidence E] <text>",
   "  hive lesson list [--json]",
   "  hive recall <path|query> [--limit N]       lessons that apply",
+  "  hive verdict <sha> --result pass|fail [--note N]  attach a test verdict (git notes)",
+  "  hive verdict show [<sha>] | list           read verdicts",
   "  hive doctor                               check git, hooks and mode",
   "",
   "ENVIRONMENT",
@@ -212,6 +215,36 @@ function commandRecall(argv) {
   else for (const item of items) process.stdout.write("[" + item.status + "] " + item.text.slice(0, 200) + "\n");
 }
 
+function commandVerdict(argv) {
+  const sub = argv[0];
+  const repo = repoInfo(process.cwd());
+  if (sub === "show") {
+    const found = showVerdict(repo, argv[1]);
+    process.stdout.write(found ? found.sha.slice(0, 8) + " " + found.text + "\n" : "No verdict.\n");
+    return;
+  }
+  if (sub === "list") {
+    const items = listVerdicts(repo);
+    if (items.length === 0) process.stdout.write("No verdicts recorded.\n");
+    else for (const item of items) process.stdout.write(item.sha.slice(0, 8) + "  " + item.text + "\n");
+    return;
+  }
+
+  let result = null;
+  let note = null;
+  const rest = argv.slice(1);
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === "--result") result = takeValue(rest, i++, arg);
+    else if (arg === "--note") note = takeValue(rest, i++, arg);
+    else if (arg.startsWith("-")) unknown(arg);
+  }
+  if (!result) fail("verdict needs --result pass|fail", 2);
+  const saved = addVerdict(repo, { sha: sub && !sub.startsWith("-") ? sub : null, result, note });
+  append(repo, { actor: agentId(repo), kind: "verdict", sha: saved.sha, result });
+  process.stdout.write(saved.sha.slice(0, 8) + " " + saved.text + "\n");
+}
+
 function commandDoctor() {
   const repo = repoInfo(process.cwd());
   const gitVersion = out(["--version"]);
@@ -253,6 +286,7 @@ export function run(argv) {
     if (command === "mode") return commandMode(rest);
     if (command === "lesson") return commandLesson(rest);
     if (command === "recall") return commandRecall(rest);
+    if (command === "verdict") return commandVerdict(rest);
     if (command === "doctor") return commandDoctor();
     if (command === "hook") return commandHook(rest);
     fail("unknown command: " + command, 2);

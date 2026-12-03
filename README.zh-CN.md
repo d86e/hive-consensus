@@ -43,6 +43,8 @@ git 完全不知道别人在干活：没有"谁在做什么"，没有"我能不�
 | hive mode freeze --reason "测试红了" | 停止接受新认领，直到流水线恢复 |
 | hive lesson add --scope "src/**" --evidence <sha> "…" | 记一条经验 |
 | hive recall src/auth.ts | 别人对这个路径学到过什么 |
+| hive verdict <sha> --result pass\|fail --note "…" | 给某个提交挂测试判定（git notes） |
+| hive claim conflict/<id> | 认领 merge-on-commit 记下的冲突 |
 
 ## 安装
 
@@ -77,6 +79,25 @@ HIVE_AGENT=agent-B git commit -am "我也来重构 auth"
 ```
 
 强制需要身份：export HIVE_AGENT（或 git config hive.agent）。没有身份时钩子只警告并放行——默认拦住人类是敌意设计。
+
+## 判定与 CI
+
+测试跑不跑、由谁跑，都不是 hive 的一部分：CI（或一个 judge agent）把判定记到提交上，再翻转模式。它不改代码、不改历史——判定是 git note，模式是一个 ref。
+
+~~~bash
+if npm test; then
+  hive verdict HEAD --result pass
+else
+  hive verdict HEAD --result fail --note "见 CI job 4712"
+  hive mode freeze --reason "构建红了"
+fi
+~~~
+
+测试转绿后解除：
+
+~~~bash
+hive mode free
+~~~
 
 ## claim 怎么实现
 
