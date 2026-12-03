@@ -20,6 +20,10 @@ All notable changes to this project are documented here. The format follows
   board row on every write).
 - Tests for guard path handling, lease signing, held-path exit 2 and identity resolution.
 
+### Published
+
+- npm: `hive-consensus@1.2.0` on 2026-12-04.
+
 ## [1.1.2] - 2026-12-03
 
 ### Fixed
