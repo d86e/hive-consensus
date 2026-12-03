@@ -16,7 +16,7 @@ cd hive-consensus
 npm test
 ~~~
 
-Node 20 or newer, git 2.40 or newer.
+Node 22.19 or newer, git 2.40 or newer.
 
 ## Try it by hand
 
