@@ -78,7 +78,9 @@ npx hive-consensus doctor      # 检查 git、钩子、当前公告和安装记�
 `hive init` 是幂等的，升级后可以放心重跑。它只安装一个钩子 `pre-commit` 和仓库状态。
 钩子的唯一职责是公告这次提交：把 staged 路径发到公告板、追加一条 `commit_announce`
 事件，若这些路径此刻也有人正在写，就打印一行 overlap 提示。它**永远 exit 0**，从不
-修改 index 或源码。提交时如果解析不到 hive CLI，它只打印一行跳过原因，提交继续。
+修改 index 或源码。提交时它按和 merge-on-commit 钩子相同的顺序解析 hive-consensus：
+仓库 `node_modules/.bin` → PATH → `npx --yes hive-consensus@latest`；三者都失败才打印
+具体原因，提交继续。
 
 钩子会把自己替换掉的那个钩子（通常是 merge-on-commit）链在后面，链最多两层；如果
 之后别的工具又把 hive 包了一层，`hive init` 会原地刷新 hive。1.4.x 的旧安装会被
@@ -153,8 +155,9 @@ agent 继承同一份事实，而不是重新踩一遍坑。
 时间。写公告是一次 compare-and-swap：
 
 1. **一次性**读出当前公告（sha 和 blob 一起）；
-2. 计算 `overlaps`：所有由其他身份写下的、key 与本次路径相同或是其祖先/后代目录的
-   未过期公告。overlaps 返回给调用方（并打印提示），但不会因此拒绝公告；
+2. 计算 `overlaps`：key 与本次路径相同或是其祖先/后代目录的未过期公告，但要排除
+   自己的同一次工作（同一 agent 且同一 task：重试不会把自己报成重叠；同一 agent 的不同
+   task 仍然会报）。overlaps 返回给调用方（并打印提示），但不会因此拒绝公告；
 3. 用 `git update-ref` 写入新公告，并发的公告会被干净地替换，而不是写坏 ref；
 4. 多个路径在同一个 `update-ref --stdin` 事务里写入；有界重试之后以最后写入者为准，
    因此公告不会失败。

@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { CLI, CONFIG, hive, makeRepo, readConfig, toolsWithoutHive } from "./helpers.mjs";
+import { CLI, CONFIG, git, hive, makeRepo, readConfig, runRealGit, toolsWithoutHive, write } from "./helpers.mjs";
 
 const PKG = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
@@ -118,11 +118,13 @@ test("the announce-only pre-commit shim resolves hive portably and embeds no mac
     "node_modules/.bin/hive\"",
     "command -v hive-consensus",
     "command -v hive >/dev/null",
+    "command -v npx",
+    "npx --yes hive-consensus@latest hook pre-commit",
   ].map((marker) => hook.indexOf(marker));
   assert.ok(order.every((index) => index >= 0), JSON.stringify(order));
-  assert.deepEqual([...order].sort((a, b) => a - b), order, "resolution order must be local -> PATH");
+  assert.deepEqual([...order].sort((a, b) => a - b), order, "resolution order must be local -> PATH -> npx");
   assert.match(hook, /previous="\$\(dirname "\$0"\)\/pre-commit\.hive-consensus-previous"/);
-  assert.doesNotMatch(hook, /npx/, "an announce-only hook must not download a CLI on every commit");
+  assert.match(hook, /npx --yes hive-consensus@latest hook pre-commit/, "the npx fallback must mirror merge-on-commit");
   assert.doesNotMatch(hook, /refusing to skip|fail-closed/);
   for (const retired of ["pre-merge-commit", "reference-transaction"]) {
     assert.equal(fs.existsSync(path.join(dir, ".git", "hooks", retired)), false, retired + " must not be installed");
@@ -140,7 +142,38 @@ test("an unresolvable CLI skips the announcement and lets the commit through", (
   });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /pre-commit announcement skipped/);
+  assert.match(result.stderr, /and npx is unavailable/);
   assert.match(result.stderr, /the commit continues/);
+});
+
+test("without node_modules on PATH, the hook announces the commit through npx", () => {
+  const dir = makeRepo();
+  fs.rmSync(path.join(dir, "node_modules"), { recursive: true, force: true });
+  const bin = toolsWithoutHive(dir);
+  // The npx fallback the hook is expected to use. It drops the npx flags and the
+  // package spec, then runs the real CLI: exactly what the downloaded package
+  // would execute.
+  const npx = path.join(bin, "npx");
+  fs.writeFileSync(
+    npx,
+    "#!/bin/sh\nshift 2\nexec " + JSON.stringify(process.execPath) + " " + JSON.stringify(CLI) + ' "$@"\n',
+  );
+  fs.chmodSync(npx, 0o755);
+
+  write(dir, "npx-edit.txt", "announced through npx\n");
+  git(dir, ["add", "npx-edit.txt"]);
+  const committed = runRealGit(dir, ["commit", "-qm", "npx edit"], {
+    PATH: bin,
+    HIVE_AGENT: "agent-B",
+    HOME: process.env.HOME,
+  });
+  assert.equal(committed.status, 0, committed.stderr);
+  assert.doesNotMatch(committed.stderr, /announcement skipped/, "the npx fallback must announce, not skip");
+
+  const announced = events(dir).filter((event) => event.kind === "commit_announce");
+  assert.equal(announced.length, 1, JSON.stringify(events(dir)));
+  assert.equal(announced[0].actor, "agent-B");
+  assert.deepEqual(announced[0].paths, ["npx-edit.txt"]);
 });
 
 test("doctor reports announcements, not lease interception, on a fresh repository", () => {

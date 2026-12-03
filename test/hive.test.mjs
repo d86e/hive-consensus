@@ -93,6 +93,38 @@ test("an expired announcement is not an overlap and is replaced freely", async (
   assert.equal(readLease(dir, "src/auth.ts").agent, "agent-B");
 });
 
+test("the same agent and the same task never overlap with themselves", () => {
+  const dir = makeRepo();
+  const now = Date.now();
+  // hive-tasks announces a card's scope in the legacy shape (no instance field);
+  // the runner's guard then repeats it with the card id as instance and task.
+  putLease(dir, "README.md", {
+    v: 1,
+    agent: "dsh",
+    task: "readme-bfee",
+    key: "README.md",
+    startedAt: new Date(now - 1000).toISOString(),
+    expiresAt: new Date(now + 300000).toISOString(),
+  });
+
+  const guarded = hive(dir, ["guard", "README.md", "--agent", "dsh", "--task", "readme-bfee", "--json"], {
+    env: { HIVE_INSTANCE: "readme-bfee" },
+  });
+  assert.equal(guarded.status, 0, guarded.stderr);
+  assert.deepEqual(JSON.parse(guarded.stdout).overlaps, [], "the same work item must not overlap with itself");
+  assert.doesNotMatch(guarded.stderr, /also being written by dsh/);
+
+  // A different task of the same agent is a genuine concurrent writer.
+  const other = hive(dir, ["claim", "README.md", "--agent", "dsh", "--task", "other-card", "--json"], {
+    env: { HIVE_INSTANCE: "other-card" },
+  });
+  assert.equal(other.status, 0, other.stderr);
+  const payload = JSON.parse(other.stdout);
+  assert.equal(payload.overlaps.length, 1, JSON.stringify(payload));
+  assert.equal(payload.overlaps[0].agent, "dsh");
+  assert.equal(payload.overlaps[0].task, "readme-bfee");
+});
+
 test("release drops only the caller's latest announcement", () => {
   const dir = makeRepo();
   hive(dir, ["claim", "src/auth.ts"], { agent: "agent-A" });

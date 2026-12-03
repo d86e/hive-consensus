@@ -56,12 +56,14 @@ test("two workers sharing HIVE_AGENT with distinct instances see each other as o
   const dir = makeRepo();
   const a = { agent: "dsh", env: { HIVE_INSTANCE: "worker-a" } };
   const b = { agent: "dsh", env: { HIVE_INSTANCE: "worker-b" } };
-  assert.equal(hive(dir, ["claim", "src/auth.ts", "--ttl", "5m"], a).status, 0);
+  assert.equal(hive(dir, ["claim", "src/auth.ts", "--task", "card-a", "--ttl", "5m"], a).status, 0);
 
-  const second = hive(dir, ["claim", "src/auth.ts", "--json", "--ttl", "5m"], b);
+  // Different task, same agent: two concurrent cards of one runner, a real overlap.
+  const second = hive(dir, ["claim", "src/auth.ts", "--task", "card-b", "--json", "--ttl", "5m"], b);
   assert.equal(second.status, 0, second.stderr);
   const payload = JSON.parse(second.stdout);
   assert.equal(payload.overlaps[0].agent, "dsh");
+  assert.equal(payload.overlaps[0].task, "card-a");
   assert.match(second.stderr, /also announced by dsh/);
   assert.equal(readLease(dir, "src/auth.ts").instance, "worker-b", "the latest announcement wins");
 

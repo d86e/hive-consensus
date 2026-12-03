@@ -87,8 +87,10 @@ npx hive-consensus doctor      # check git, the hook, the current announcements 
 hook, `pre-commit`, plus the repository state. The hook's only job is to announce the
 commit: it publishes the staged paths on the board, appends a `commit_announce` event
 and prints a one-line overlap hint when someone else is writing one of those paths. It
-**always exits 0** and never edits the index or the source files. If the hive CLI
-cannot be found at commit time, the hook prints one skip line and the commit continues.
+**always exits 0** and never edits the index or the source files. At commit time it
+resolves hive-consensus exactly like the merge-on-commit hook does — repository
+`node_modules/.bin`, then PATH, then `npx --yes hive-consensus@latest`; if all three
+fail it prints the concrete reason and the commit continues.
 
 The hook chains the hook it replaced (normally merge-on-commit) and stays at most two
 wrappers deep; if another tool later wraps hive, `hive init` refreshes hive in place.
@@ -168,9 +170,11 @@ An announcement is a JSON blob in refs/hive/v1/lease/<path>: the announcing agen
 its instance), the task, and an expiry. Announcing is a compare-and-swap write:
 
 1. read the current announcement **once**, sha and blob together;
-2. compute `overlaps`: every live announcement by another identity whose key is the
-   same path or a directory ancestor/descendant. Overlaps are returned to the caller
-   (and printed as a hint); they never refuse the announcement;
+2. compute `overlaps`: every live announcement whose key is the same path or a
+   directory ancestor/descendant, other than your own work item (same agent and same
+   task — a retry never reports itself; a different task by the same agent still
+   counts). Overlaps are returned to the caller (and printed as a hint); they never
+   refuse the announcement;
 3. write the new announcement with `git update-ref`, so a concurrent announcement is
    replaced cleanly rather than corrupting the ref;
 4. several paths are written in one `update-ref --stdin` transaction; a bounded retry

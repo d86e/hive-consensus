@@ -51,7 +51,9 @@ const SNIPPET = [
 /**
  * The pre-commit hook announces, it never gates: the staged paths and one
  * commit_announce event are written by `hive hook pre-commit`, and the commit
- * always continues. An unresolvable CLI is a skip line, not a refusal. The hook
+ * always continues. It resolves the CLI like the merge-on-commit hook does
+ * (repository node_modules/.bin, then PATH, then npx --yes hive-consensus@latest)
+ * and prints the concrete reason when all three fail — still exiting 0. The hook
  * it replaced (merge-on-commit, normally) is chained after it, so that tool keeps
  * running exactly as before.
  *
@@ -65,8 +67,9 @@ const SHIM = `#!/bin/sh
 # hive-consensus
 # Announce-only pre-commit: reports the staged paths on the consensus board and
 # never blocks the commit. The hook this one replaced is chained after it.
-# Portable: the CLI is resolved at run time, never pinned to one machine.
-# Fail-open: an unresolvable CLI prints a skip line and the commit proceeds.
+# Portable: the CLI is resolved at run time, never pinned to one machine:
+# repository node_modules, then PATH, then npx --yes hive-consensus@latest.
+# Fail-open: if none of them resolves, the reason is printed and the commit proceeds.
 
 hook_chain_depth=\${HIVE_HOOK_CHAIN_DEPTH:-0}
 case "$hook_chain_depth" in
@@ -83,16 +86,36 @@ run_hive() {
   root=$(git rev-parse --show-toplevel 2>/dev/null) || root=
   if [ -n "$root" ] && [ -x "$root/node_modules/.bin/hive-consensus" ]; then
     "$root/node_modules/.bin/hive-consensus" hook pre-commit "$@"
-  elif [ -n "$root" ] && [ -x "$root/node_modules/.bin/hive" ]; then
-    "$root/node_modules/.bin/hive" hook pre-commit "$@"
-  elif command -v hive-consensus >/dev/null 2>&1; then
-    hive-consensus hook pre-commit "$@"
-  elif command -v hive >/dev/null 2>&1; then
-    hive hook pre-commit "$@"
-  else
-    echo "[hive] pre-commit announcement skipped: hive-consensus is not in node_modules and not on PATH." >&2
-    echo "[hive] the commit continues; install hive-consensus and run hive init." >&2
+    return 0
   fi
+  if [ -n "$root" ] && [ -x "$root/node_modules/.bin/hive" ]; then
+    "$root/node_modules/.bin/hive" hook pre-commit "$@"
+    return 0
+  fi
+  if command -v hive-consensus >/dev/null 2>&1; then
+    hive-consensus hook pre-commit "$@"
+    return 0
+  fi
+  if command -v hive >/dev/null 2>&1; then
+    hive hook pre-commit "$@"
+    return 0
+  fi
+  # Same last resort as the merge-on-commit hook: npx may fetch the package once
+  # when it is neither installed in the repository nor on PATH.
+  if command -v npx >/dev/null 2>&1; then
+    output=$(npm_config_loglevel=silent npx --yes hive-consensus@latest hook pre-commit "$@" 2>&1)
+    status=$?
+    if [ "$status" -eq 0 ]; then
+      [ -n "$output" ] && printf '%s\\n' "$output" >&2
+      return 0
+    fi
+    printf '%s\\n' "$output" >&2
+    echo "[hive] npx could not run hive-consensus for the pre-commit announcement (network or registry failure); the commit continues." >&2
+    return 0
+  fi
+  echo "[hive] pre-commit announcement skipped: hive-consensus is not in node_modules, not on PATH, and npx is unavailable." >&2
+  echo "[hive] the commit continues; install hive-consensus and run hive init." >&2
+  return 0
 }
 
 # An announcement must never block a commit: ignore the CLI's exit status.

@@ -19,9 +19,10 @@ concurrent edits are reconciled by merge-on-commit when the commit is created.
   when overlaps exist. Exit code 2 for a held path is gone.
 - **`pre-commit` is announce-only (breaking).** It publishes the staged paths on the
   board, appends a `commit_announce` event and prints one overlap hint when someone else
-  is writing one of those paths — then always exits 0. If the CLI cannot be resolved the
-  shim prints a skip line and the commit continues (fail-open; no fail-closed repair
-  prompt, no npx fetch per commit).
+  is writing one of those paths — then always exits 0. The shim resolves the CLI like
+  the merge-on-commit hook does (repository node_modules, then PATH, then
+  `npx --yes hive-consensus@latest`) and prints the concrete reason only when all three
+  fail, still letting the commit continue (fail-open; no fail-closed repair prompt).
 - **Retired interception hooks.** `hive init` no longer installs `pre-merge-commit` or
   `reference-transaction`; it removes the shims 1.4.x installed there (restoring the
   foreign hook they had replaced, or deleting the file) and cleans the legacy
@@ -35,6 +36,19 @@ concurrent edits are reconciled by merge-on-commit when the commit is created.
 - README and SPEC describe consensus as shared state + collective memory (announcement
   board, lessons, roles, verdicts) and the "announce, not wait" workflow; the commit
   hook's announcement role is documented in both languages.
+
+### Fixed
+
+- **An overlap no longer reports the claimer's own work.** An announcement is skipped
+  when it was written by the same agent for the same task (a retry, a worker
+  re-announcing its card scope, or hive-tasks announcing a card's paths before the
+  guard) even when the two records carry different instances. The same agent on a
+  different task is still reported: two concurrent cards of one runner genuinely
+  overlap.
+- **The pre-commit hook resolves the CLI through npx** as its last resort, exactly like
+  the merge-on-commit hook, so a repository without a local install and with no hive on
+  PATH still announces its commits; only when npx itself fails does it print the reason
+  and continue.
 
 ### Added
 

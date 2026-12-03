@@ -86,8 +86,11 @@ ISO-8601 with milliseconds.
 Announcing never fails and never excludes anyone. For a set of keys, a call:
 
 1. reads every live announcement in the namespace (sha and blob together);
-2. computes `overlaps`: every live announcement by another identity whose key is the
-   same path or a directory ancestor/descendant of a requested key (see "Coverage");
+2. computes `overlaps`: every live announcement whose key is the same path or a
+   directory ancestor/descendant of a requested key (see "Coverage") and that is not
+   the caller's own work — an announcement by the same agent for the same task is
+   skipped even when the instance differs (a retry, or hive-tasks announcing a card's
+   paths before the guard); a different task by the same agent is still reported;
 3. writes one new announcement per requested key in a single
    `git update-ref --stdin` transaction, using the sha read in step 1 as the
    compare-and-swap old value (all zeros when the ref does not exist);
@@ -112,7 +115,9 @@ overlap when they are the same path or one is an ancestor of the other; `srcfoo`
 below `src`.
 
 Coverage affects only the `overlaps` list returned to the caller. It never changes
-whether an announcement is written and never blocks a commit or a ref update.
+whether an announcement is written and never blocks a commit or a ref update. The
+caller's own announcements (same agent and instance) and announcements for the same
+agent and task are excluded from the list, so a retry never reports itself.
 
 ## 5. TTL, renew and release
 
@@ -283,8 +288,10 @@ starts on the same scope.
 - git >= 2.40 (update-ref --stdin transactions; no special hook API is required by
   1.5.0).
 - A filesystem with atomic rename (any POSIX filesystem).
-- No network access is required. The installed hook never calls npx; it resolves the
-  repository's node_modules or PATH and otherwise skips the announcement.
+- No network access is required for normal operation. The installed hook resolves the
+  CLI from the repository's node_modules, then PATH, and only then falls back to
+  `npx --yes hive-consensus@latest` (the same chain as the merge-on-commit hook); a
+  failed fallback prints the reason and the commit continues.
 
 ## 12. Security
 
@@ -331,8 +338,11 @@ that ran `hive init`. At hook time it resolves the CLI in this order:
 
 1. `<repo>/node_modules/.bin/hive-consensus` (then `<repo>/node_modules/.bin/hive`);
 2. a global `hive-consensus` (then `hive`) on PATH;
-3. otherwise it prints one skip line and the commit continues — an announce-only hook
-   must never block a commit because its CLI is missing.
+3. `npx --yes hive-consensus@latest hook pre-commit "$@"`, which may fetch the package
+   once when it is installed nowhere (the same last resort as merge-on-commit);
+4. otherwise it prints the concrete reason (no install, no PATH entry, no npx) and the
+   commit continues — an announce-only hook must never block a commit because its CLI
+   is missing.
 
 A hook that replaced a previous hook chains it after the announcement (from
 `<hook>.hive-consensus-previous`, at most one wrapper; the chain is bounded and

@@ -66,17 +66,31 @@ export function describeDenied(announcement, now = Date.now()) {
 }
 
 /**
+ * True when an announcement was written by the same logical work item: the same
+ * agent and the same task. A retry, a worker publishing the same card's scope,
+ * or hive-tasks announcing a card's paths before the guard must not show up as
+ * an overlap of itself. A different task by the same agent is still an overlap
+ * (two concurrent cards of one runner are genuinely concurrent writers).
+ */
+export function isSameWork(announcement, identity, task = "") {
+  if (!announcement || !identity) return false;
+  if (announcement.agent !== identity.agent) return false;
+  return (announcement.task || "") === (task || "");
+}
+
+/**
  * Every live announcement by someone else that overlaps one of \`paths\`.
  *
  * The consensus layer is a shared announcement board: an overlapping
  * announcement is information ("someone else says they are writing this too"),
  * never a claim on the path. Related keys (a directory and a file inside it)
- * count as overlapping; the claimant's own announcements and expired
+ * count as overlapping; the claimant's own announcements (same agent and
+ * instance), the same agent's announcements for the same task, and expired
  * announcements do not.
  *
  * Returns [{ key, agent, task, expiresAt }] for the announcement keys.
  */
-export function overlapsFor(paths, announcements = [], identity = null, now = Date.now()) {
+export function overlapsFor(paths, announcements = [], identity = null, { now = Date.now(), task = "" } = {}) {
   const wanted = [];
   for (const path of paths) {
     let key;
@@ -91,7 +105,7 @@ export function overlapsFor(paths, announcements = [], identity = null, now = Da
   const seen = new Set();
   for (const entry of announcements) {
     const value = entry.value;
-    if (!value || isExpired(value, now) || isMine(value, identity)) continue;
+    if (!value || isExpired(value, now) || isMine(value, identity) || isSameWork(value, identity, task)) continue;
     if (!wanted.some((key) => relatedKeys(key, entry.key))) continue;
     const id = entry.key + "\u0000" + value.agent + "\u0000" + (value.instance || "") + "\u0000" + value.expiresAt;
     if (seen.has(id)) continue;
@@ -143,7 +157,7 @@ export function claim(repo, { keys, identity, task, intent, ttlMs = DEFAULT_TTL_
   for (let attempt = 0; attempt < 8; attempt++) {
     const now = Date.now();
     const announcements = listLeases(repo);
-    overlaps = overlapsFor(wanted, announcements, identity, now);
+    overlaps = overlapsFor(wanted, announcements, identity, { now, task });
     const byKey = new Map(announcements.map((entry) => [entry.key, entry]));
     const updates = wanted.map((key) => {
       const current = byKey.get(key);
