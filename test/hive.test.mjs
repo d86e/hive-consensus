@@ -162,7 +162,7 @@ test("a replaced pre-commit hook runs after hive, and not when hive blocks", () 
   const init = hive(dir, ["init"]);
   assert.equal(init.status, 0, init.stderr);
   const shim = fs.readFileSync(hookPath, "utf8");
-  assert.ok(shim.indexOf("hook pre-commit") < shim.indexOf("hive-previous"), "hive must run first");
+  assert.ok(shim.indexOf("hook pre-commit") < shim.indexOf("hive-consensus-previous"), "hive must run first");
 
   hive(dir, ["claim", "src/auth.ts"], { agent: "agent-A" });
   write(dir, "src/auth.ts", "blocked\n");

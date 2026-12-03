@@ -50,7 +50,7 @@ git 完全不知道别人在干活：没有"谁在做什么"，没有"我能不�
 
 ```bash
 npx hive-consensus init        # 装三个钩子、建 .hive/、往 AGENTS.md 追加说明
-npx hive-consensus doctor      # 检查 git、钩子、当前模式和安装记录
+npx hive-consensus doctor      # 检查 git、钩子及其链、当前模式和安装记录
 ```
 
 ### 安装记录
@@ -58,7 +58,7 @@ npx hive-consensus doctor      # 检查 git、钩子、当前模式和安装记�
 `hive init` 会写 `.hive/config.json`——一份可移植的记录，不是协调状态：
 
 ```json
-{ "schemaVersion": 2, "hive": "hive-consensus", "version": "1.4.0", "installedAt": "2026-12-04T00:00:00.000Z" }
+{ "schemaVersion": 2, "hive": "hive-consensus", "version": "1.4.1", "installedAt": "2026-12-04T00:00:00.000Z" }
 ```
 
 里面不写 node 路径、也不写 checkout 路径，所以可以放心提交：换一次 clone 或用全局
@@ -73,6 +73,11 @@ npx hive-consensus doctor      # 检查 git、钩子、当前模式和安装记�
 的仓库不会被静默放行。`hive init` 会安装三个钩子：`pre-commit`、
 `pre-merge-commit`、`reference-transaction`。升级 hive-consensus 后请再跑一次
 `hive init`，让已有 checkout 装上新的钩子（缺钩子时 `hive doctor` 会报 FAIL）。
+
+安装是链感知的：被替换的钩子只从 `<hook>.hive-consensus-previous` 链接（不会链接旧
+版本留下的无版本后缀文件），整条链最多两层。如果别的工具后来包住了 hive，`hive init`
+会原地刷新 hive 而不是再叠一层；如果现有链会成环或超过两层，init 会拍平成单个 hive
+钩子并提示重跑另一个工具的 init。`hive doctor` 会报告每个钩子的链深度，成环则 FAIL。
 
 ## 60 秒体验
 
@@ -168,10 +173,20 @@ refs/hive/v1/lease/src/auth.ts/__key__。这个叶子段是为了避免"目录�
 1. **hive** —— 身份与租约门禁；提交别人持有的路径会在这里被拦下；
 2. **merge-on-commit** —— 对陈旧内容做三方合并，再让提交继续。
 
-hive init 会把自己插到被替换钩子的前面，merge-on-commit 会把自己接在后面。无论先装哪个，
-顺序都一样；卸掉其中一个，另一个仍然可用。hive 另外安装 pre-merge-commit 与
-reference-transaction 钩子；同名旧钩子会被接到 hive 之后，reference-transaction 的
-stdin 会缓存后重新喂给它。
+hive init 把自己装成钩子并链接被替换的钩子（两层：hive -> previous）；merge-on-commit
+同理（moc -> previous）。无论先装哪个，最终的链最多两层：
+
+- 先装 moc 再装 hive：hive 链接 moc（hive -> moc）；
+- 先装 hive 再装 moc：moc 链接 hive（moc -> hive）。此时再跑 `hive init` 会发现 hive
+  已经在 moc 包装内部，于是原地刷新 hive，链保持两层——不会叠第三层，也不会改坏
+  moc 自己的 previous 文件；
+- 会成环或超过两层的链会被拍平成单个 hive 钩子并给出告警，因此交替 init 不可能在
+  提交时无限 fork；想要恢复两层链就重跑另一个工具的 init；
+- 最后一道保险：同一个 shim 在一条链里第二次被调用时直接拒绝执行（提示
+  `fix: hive init`），即使有人手改出环也会快速失败而不是挂死。
+
+hive 另外安装 pre-merge-commit 与 reference-transaction 钩子；同名旧钩子会被接到 hive
+之后，reference-transaction 的 stdin 会缓存后重新喂给它。
 
 ## 限制
 

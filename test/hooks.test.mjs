@@ -144,7 +144,7 @@ test("a replaced reference-transaction hook is chained with the same stdin", () 
 
   const init = hive(dir, ["init"]);
   assert.equal(init.status, 0, init.stderr);
-  assert.ok(fs.existsSync(path.join(dir, ".git", "hooks", "reference-transaction.hive-previous")));
+  assert.ok(fs.existsSync(path.join(dir, ".git", "hooks", "reference-transaction.hive-consensus-previous")));
 
   write(dir, "other.txt", "chained" + NL);
   git(dir, ["add", "-A"]);

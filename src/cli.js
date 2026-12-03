@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { git, out } from "./git.js";
 import { repoInfo } from "./repo.js";
-import { init } from "./init.js";
+import { HOOKS, MAX_CHAIN_DEPTH, analyzeHookChain, init } from "./init.js";
 import { list as boardList, publish, render as renderBoard, unpublish } from "./board.js";
 import { agentId, currentIdentity, instanceFor, stableAgent } from "./identity.js";
 import { claim, describeDenied, describeHolder, formatDuration, isExpired, isMine, listLeases, parseTtl, release, renew } from "./lease.js";
@@ -87,8 +87,13 @@ function commandInit(argv) {
   const repo = repoInfo(process.cwd());
   const result = init(repo, { force: options.force, pin: options.pin });
   for (const entry of result.results) {
-    process.stdout.write("installed " + path.relative(repo.top, entry.installed) + "\n");
-    if (entry.previous) process.stdout.write("  previous hook kept at " + path.relative(repo.top, entry.previous) + " (chain it yourself)\n");
+    const hookPath = path.relative(repo.top, entry.installed);
+    if (entry.mode === "kept-chain") process.stdout.write("kept the existing hook chain at " + hookPath + " (hive-consensus is inside it)\n");
+    else if (entry.mode === "flattened") process.stdout.write("installed " + hookPath + " (existing hook chain flattened)\n");
+    else if (entry.mode === "forced") process.stdout.write("installed " + hookPath + " (--force)\n");
+    else process.stdout.write("installed " + hookPath + "\n");
+    if (entry.previous) process.stdout.write("  chained previous hook: " + path.relative(repo.top, entry.previous) + " (runs after hive)\n");
+    for (const warning of entry.warnings) process.stderr.write("hive: " + warning + "\n");
   }
   if (result.agents.changed) process.stdout.write("updated " + path.relative(repo.top, result.agents.file) + "\n");
   if (result.ignored) process.stdout.write("added .hive/events.jsonl to .gitignore\n");
@@ -310,13 +315,14 @@ function commandVerdict(argv) {
   process.stdout.write(saved.sha.slice(0, 8) + " " + saved.text + "\n");
 }
 
-const HOOKS = ["pre-commit", "pre-merge-commit", "reference-transaction"];
-
+/** The hook chain git would run, plus whether hive is inside it and it is sane. */
 function installedHooks(repo) {
+  const hooksDir = path.join(repo.gitDir, "hooks");
   return HOOKS.map((name) => {
-    const file = path.join(repo.gitDir, "hooks", name);
-    const ok = fs.existsSync(file) && fs.readFileSync(file, "utf8").includes("# hive-consensus");
-    return { name, ok };
+    const chain = analyzeHookChain(hooksDir, name);
+    const present = chain.hiveFiles.length > 0;
+    const ok = present && !chain.cycle && chain.depth <= MAX_CHAIN_DEPTH;
+    return { name, ...chain, present, ok };
   });
 }
 
@@ -332,10 +338,22 @@ function commandDoctor() {
     ["node", process.version, true],
     ["git", gitVersion, true],
     ["hook installed", String(hooked), hooked],
-    ["hooks", hooks.map((entry) => entry.name + "=" + (entry.ok ? "yes" : "no")).join(", "), true],
-    ["mode", mode.mode, true],
-    ["active leases", String(leases.filter((entry) => !isExpired(entry.value)).length), true],
+    ["hooks", hooks.map((entry) => entry.name + "=" + (entry.present ? "yes" : "no")).join(", "), true],
+    [
+      "hook chains",
+      hooks.map((entry) => entry.name + " depth=" + entry.depth + (entry.cycle ? " LOOP" : "")).join(", "),
+      hooks.every((entry) => !entry.cycle && entry.depth <= MAX_CHAIN_DEPTH),
+    ],
   ];
+  for (const entry of hooks) {
+    if (entry.cycle) {
+      rows.push(["hook chain " + entry.name, "loops: " + entry.files.join(" -> ") + "; fix: hive init", false]);
+    } else if (!entry.present) {
+      rows.push(["hook chain " + entry.name, "hive-consensus is not in the chain; fix: hive init", false]);
+    } else if (entry.depth > MAX_CHAIN_DEPTH) {
+      rows.push(["hook chain " + entry.name, "depth " + entry.depth + " > " + MAX_CHAIN_DEPTH + "; fix: hive init", false]);
+    }
+  }
   let failed = false;
   for (const [label, value, pass] of rows) {
     if (!pass) failed = true;

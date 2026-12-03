@@ -120,7 +120,7 @@ test("every installed hook resolves hive portably and embeds no machine path", (
     assert.match(hook, /node_modules\/\.bin\/hive"/);
     assert.match(hook, /command -v hive-consensus/);
     assert.match(hook, new RegExp("npx --yes hive-consensus@latest hook " + name));
-    assert.match(hook, new RegExp('previous="\\$\\(dirname "\\$0"\\)\\/' + name + '\\.hive-previous"'));
+    assert.match(hook, new RegExp('previous="\\$\\(dirname "\\$0"\\)\\/' + name + '\\.hive-consensus-previous"'));
     const order = [
       "node_modules/.bin/hive-consensus",
       "node_modules/.bin/hive\"",

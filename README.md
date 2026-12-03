@@ -50,7 +50,7 @@ Nothing in git knows that someone else is working. There is no "who is doing wha
 
 ```bash
 npx hive-consensus init        # installs the three hooks, creates .hive/, appends AGENTS.md
-npx hive-consensus doctor      # checks git, the hook, the mode and the install record
+npx hive-consensus doctor      # checks git, the hooks and their chains, the mode, the install record
 ```
 
 ### The install record
@@ -58,7 +58,7 @@ npx hive-consensus doctor      # checks git, the hook, the mode and the install 
 `hive init` writes `.hive/config.json` — a portable record, not coordination state:
 
 ```json
-{ "schemaVersion": 2, "hive": "hive-consensus", "version": "1.4.0", "installedAt": "2026-12-04T00:00:00.000Z" }
+{ "schemaVersion": 2, "hive": "hive-consensus", "version": "1.4.1", "installedAt": "2026-12-04T00:00:00.000Z" }
 ```
 
 It stores no node or checkout path, so it is safe to commit: a clone or a global
@@ -76,6 +76,13 @@ silently unprotected. `hive init` installs three hooks: `pre-commit`,
 `pre-merge-commit` and `reference-transaction`. Re-run `hive init` after upgrading
 hive-consensus so new hooks reach an existing checkout (`hive doctor` fails when one
 is missing).
+
+Installation is chain-aware. A hook hive replaces is chained from
+`<hook>.hive-consensus-previous` (never from an unversioned file written by an older
+release), and the chain is kept at most two wrappers deep. If another tool later wraps
+hive, `hive init` refreshes hive in place instead of stacking a second wrapper; if the
+existing chain would loop or grow deeper, init flattens it and tells you to re-run the
+other tool's init. `hive doctor` reports each hook's chain depth and fails on a loop.
 
 ## 60-second demo
 
@@ -179,11 +186,25 @@ Both tools install .git/hooks/pre-commit, and they are designed to run in this o
 1. **hive** — identity and lease gate; a commit to someone else's path stops here;
 2. **merge-on-commit** — three-way merges stale content into the commit.
 
-hive init prepends itself to the hook it replaces; merge-on-commit appends itself after
-the hook it replaces. Whichever you install second, the order is the same, and removing
-one leaves the other working. hive additionally installs pre-merge-commit and
-reference-transaction hooks; a previous hook of either name is chained after hive, and
-the reference-transaction input is replayed to it.
+hive init installs itself as the hook, chaining the hook it replaced (two wrappers:
+hive -> previous); merge-on-commit installs itself as the hook, chaining the hook it
+replaced (merge-on-commit -> previous). The resulting chain is at most two wrappers:
+
+- installed `moc` first, then `hive`: hive chains moc (hive -> moc);
+- installed hive first, then moc: moc chains hive (moc -> hive). Running `hive init`
+  again detects that hive already lives inside the moc wrapper, refreshes it in place
+  and keeps the chain at two wrappers — it never stacks another wrapper or re-points
+  moc's previous file.
+- a chain that would loop or grow deeper is flattened to a single hive hook with a
+  warning, so alternating inits can never fork processes at commit time. Re-run the
+  other tool's init to rebuild the normal two-wrapper chain.
+- as a last line of defence the installed shim refuses to run when a chain reaches it a
+  second time (`fix: hive init`), so even a hand-edited loop fails fast instead of
+  hanging.
+
+hive additionally installs pre-merge-commit and reference-transaction hooks; a previous
+hook of either name is chained after hive, and the reference-transaction input is
+replayed to it.
 
 ## Limits
 

@@ -4,6 +4,49 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-12-04
+
+### Fixed
+
+- **Hook chain loops.** Re-running `hive init` on top of a chain that already
+  contained hive-consensus (for example after merge-on-commit wrapped it) installed
+  another wrapper and re-pointed the same previous file. Alternating `hive init` and
+  a wrapping tool could then build a cycle that forked a shell process per generation
+  until `git commit` died with EAGAIN (~200 s). `hive init` is now chain-aware: it
+  walks the wrapper chain by following the sibling files the wrappers exec,
+  - keeps and refreshes hive in place when hive already lives inside a foreign
+    wrapper (the chain stays at two wrappers: foreign -> hive);
+  - flattens instead of chaining when the chain would loop or exceed
+    `MAX_CHAIN_DEPTH` (2), with a warning that the other tool must be re-inited;
+  - never chains a file that references the hook being installed.
+- **Tool-qualified previous hooks.** hive stores a replaced hook as
+  `<hook>.hive-consensus-previous` and chains only that file. The unversioned
+  `<hook>.hive-previous` backup written by 1.4.0 and earlier is removed on init and
+  is never chained.
+- **Runtime recursion guard.** The generated shim refuses to run when it is already
+  two hive shims deep (`HIVE_HOOK_CHAIN_DEPTH`): if a foreign tool re-points its own
+  previous file into a loop (the reported `moc-previous` rename), the chain exits 1
+  with `hook chain loops back to hive-consensus; refusing to recurse` instead of
+  forking forever.
+- **`hive doctor` checks hook chains.** For every hook it reports the chain depth,
+  detects loops, and accepts hive living inside a foreign wrapper instead of calling
+  it missing. A depth above 2 or a loop fails with `fix: hive init`.
+
+### Changed
+
+- `hive init` reports `installed`, `kept the existing hook chain`, `flattened` and
+  `--force`, and prints chain repairs as warnings.
+- Upgrade note: re-run `hive init` after upgrading (it also removes the 1.4.0
+  unversioned backups). If a wrapper from another tool was flattened, run that
+  tool's init again — the normal two-wrapper chain (foreign -> hive) is re-created
+  and stays stable across further inits.
+
+### Added
+
+- Tests: alternating init with a wrapping tool (chain depth <= 2, `git commit` does
+  not recurse), the lease gate still running inside a wrapper, repair of the 1.4.0
+  loop repro, legacy backup cleanup, flattening a deep foreign chain, a preserved
+  chained previous hook, and repeated-init idempotency. 7 new tests (58 total).
 ## [1.4.0] - 2026-12-04
 
 Consensus hardening: fixes the 7 BLOCKERs and the M1 MAJOR from
@@ -179,6 +222,7 @@ Consensus hardening: fixes the 7 BLOCKERs and the M1 MAJOR from
 - hive doctor: checks node, git, hook installation, mode and active leases.
 - Local telemetry in .hive/events.jsonl (gitignored).
 
+[1.4.1]: https://github.com/d86e/hive-consensus/releases/tag/v1.4.1
 [1.4.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.4.0
 [1.3.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.3.0
 [1.2.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.2.0

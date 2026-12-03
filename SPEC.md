@@ -205,6 +205,34 @@ committed until the lease is free.
 `.git/**` and `.hive/**` are not leases; the hooks do not read or write them beyond
 the telemetry append.
 
+### 6.1 Hook chaining
+
+hive installs its shim as `<hook>` and chains at most one previous hook, stored as
+`<hook>.hive-consensus-previous` (tool-qualified, so another tool renaming its own
+previous file cannot silently steal it, and vice versa). The unversioned
+`<hook>.hive-previous` backup written by 1.4.0 and earlier is obsolete: `hive init`
+removes it and never chains it.
+
+`hive init` resolves the existing wrapper chain before installing, following the
+sibling hook files the existing shim references by name (`$(dirname "$0")/...`):
+
+- if the hook on top is hive, it refreshes it and keeps one previous file only when the
+  chain stays within `MAX_CHAIN_DEPTH`;
+- if hive already lives inside a foreign wrapper (`foreign -> hive`), it refreshes the
+  hive shim in place and keeps the foreign wrapper, so the chain stays two wrappers
+  deep and further inits of the foreign tool stay idempotent;
+- if the chain loops back to hive, is deeper than `MAX_CHAIN_DEPTH`, or the hook being
+  installed is already referenced by an existing file, it flattens: the existing hook
+  is replaced by a single hive shim and the output warns that the other tool must be
+  re-inited;
+- otherwise it chains the replaced hook (`hive -> foreign`, two wrappers).
+
+The generated shim also counts its own invocations (`HIVE_HOOK_CHAIN_DEPTH`) and exits 1
+when a chain reaches it a second time, so a foreign tool re-pointing its previous file
+into a loop cannot fork a process per generation: `git commit` fails fast with a repair
+hint instead of hanging. `hive doctor` reports the chain depth and loops for each hook.
+
+
 
 ## 7. Exit codes
 
@@ -300,7 +328,7 @@ commit. The current schema is:
 {
   "schemaVersion": 2,
   "hive": "hive-consensus",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "installedAt": "2026-12-04T00:00:00.000Z"
 }
 ```
@@ -332,8 +360,9 @@ that ran `hive init`. At hook time they resolve the CLI in this order:
    `HIVE_DISABLE=1` is only handled by the CLI itself (and recorded), so it does not
    apply when the CLI cannot be resolved at all.
 
-A hook that runs a real hive refusal propagates its exit code (a blocked commit,
-merge or ref update). A hook that replaced a previous hook chains it after hive;
+A hook that replaced a previous hook chains it after hive (from
+`<hook>.hive-consensus-previous`, at most one wrapper; the chain is bounded and
+loop-guarded as described in §6.1);
 for the reference-transaction hook the stdin transaction is buffered and replayed to
 both, so a chained hook sees the same input.
 

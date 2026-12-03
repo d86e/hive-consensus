@@ -36,7 +36,11 @@ jobs:
           git config user.name CI
           mkdir src && echo auth > src/auth.ts && git add -A && git commit -qm base
           node "$GITHUB_WORKSPACE/bin/hive.js" init
-          node "$GITHUB_WORKSPACE/bin/hive.js" doctor
+          # Re-init must not stack wrappers or build a chain loop.
+          node "$GITHUB_WORKSPACE/bin/hive.js" init
+          node "$GITHUB_WORKSPACE/bin/hive.js" init
+          node "$GITHUB_WORKSPACE/bin/hive.js" doctor | tee doctor.out
+          grep -q "hook chains: pre-commit depth=1" doctor.out
           HIVE_AGENT=ci node "$GITHUB_WORKSPACE/bin/hive.js" claim src/auth.ts --task ci
           # Make the installed hooks resolve this checkout without the npm registry.
           mkdir -p "$repo/.ci-bin"
