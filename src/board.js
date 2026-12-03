@@ -1,29 +1,7 @@
 import os from "node:os";
-import { git } from "./git.js";
 import { NS, deleteRef, listRefs, refName, toRefKey, writeRef } from "./refs.js";
 
 export const STALE_AFTER_MS = 15 * 60 * 1000;
-
-/** Identity used for leases, board entries and events. */
-export function agentId(repo) {
-  const explicit = (process.env.HIVE_AGENT || "").trim();
-  if (explicit) return explicit;
-  const configured = git(["config", "--get", "hive.agent"], { cwd: repo.top, allowFail: true }).stdout.trim();
-  if (configured) return configured;
-  return os.hostname() + ":" + process.pid;
-}
-
-/**
- * Identity for a hook process. A tool hook is a fresh process per call, so the
- * host:pid fallback of agentId() would mint a new agent for every write; fall
- * back to a host-stable name instead.
- */
-export function stableAgent(repo) {
-  const explicit = (process.env.HIVE_AGENT || "").trim();
-  if (explicit) return explicit;
-  const configured = git(["config", "--get", "hive.agent"], { cwd: repo.top, allowFail: true }).stdout.trim();
-  return configured || "toolguard@" + os.hostname();
-}
 
 /** Publish (or refresh) this agent presence. Nobody else writes this ref. */
 export function publish(repo, { agent, task, state, files }) {

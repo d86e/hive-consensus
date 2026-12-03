@@ -12,6 +12,23 @@ export function parseTtl(input) {
   return Number(match[1]) * (UNIT[match[2]] || 1000);
 }
 
+/**
+ * A lease belongs to an identity pair (agent, instance). Instances let several
+ * processes share one HIVE_AGENT (the common DSH runner case) without sharing
+ * leases. Leases written before instances existed are read as instance = agent.
+ */
+export function isMine(lease, identity) {
+  if (!lease || !identity || lease.agent !== identity.agent) return false;
+  return (lease.instance || lease.agent) === (identity.instance || identity.agent);
+}
+
+/** Holder text for messages, including the instance when it is not the agent. */
+export function describeHolder(lease) {
+  if (!lease) return "another process";
+  if (lease.instance && lease.instance !== lease.agent) return lease.agent + " (" + lease.instance + ")";
+  return lease.agent;
+}
+
 export function isExpired(lease, now = Date.now()) {
   return !lease || !lease.expiresAt || Date.parse(lease.expiresAt) <= now;
 }
@@ -43,7 +60,7 @@ export function listLeases(repo) {
 }
 
 export function describeDenied(lease, now = Date.now()) {
-  return lease.agent + " holds it, " + formatDuration(remainingMs(lease, now)) + " left" + (lease.task ? " (" + lease.task + ")" : "");
+  return describeHolder(lease) + " holds it, " + formatDuration(remainingMs(lease, now)) + " left" + (lease.task ? " (" + lease.task + ")" : "");
 }
 
 /**
@@ -56,7 +73,8 @@ export function describeDenied(lease, now = Date.now()) {
  *
  * Returns { granted, denied, retries }.
  */
-export function claim(repo, { keys, agent, task, intent, ttlMs = DEFAULT_TTL_MS }) {
+export function claim(repo, { keys, identity, task, intent, ttlMs = DEFAULT_TTL_MS }) {
+  const agent = identity.agent;
   for (let attempt = 0; attempt < 5; attempt++) {
     const now = Date.now();
     const updates = [];
@@ -67,8 +85,8 @@ export function claim(repo, { keys, agent, task, intent, ttlMs = DEFAULT_TTL_MS 
       const ref = refName("lease", key);
       const entry = readRefEntry(repo, ref);
       const current = entry.value;
-      if (current && !isExpired(current, now) && current.agent !== agent) {
-        denied.push({ key, lease: current });
+      if (current && !isExpired(current, now) && !isMine(current, identity)) {
+        denied.push({ key, lease: current, reason: current.agent === agent ? "instance" : "holder" });
         continue;
       }
       updates.push({
@@ -77,6 +95,7 @@ export function claim(repo, { keys, agent, task, intent, ttlMs = DEFAULT_TTL_MS 
         value: {
           v: 1,
           agent,
+          instance: identity.instance || agent,
           task: task || "",
           intent: intent || "",
           key,
@@ -98,7 +117,7 @@ export function claim(repo, { keys, agent, task, intent, ttlMs = DEFAULT_TTL_MS 
  * read before the decision: if another process reclaimed or released the lease in
  * between, nothing is overwritten and the caller gets a conflict instead.
  */
-export function renew(repo, { keys, agent, ttlMs = DEFAULT_TTL_MS }) {
+export function renew(repo, { keys, identity, ttlMs = DEFAULT_TTL_MS }) {
   const now = Date.now();
   const updates = [];
   const missing = [];
@@ -107,8 +126,9 @@ export function renew(repo, { keys, agent, ttlMs = DEFAULT_TTL_MS }) {
     const ref = refName("lease", key);
     const entry = readRefEntry(repo, ref);
     const current = entry.value;
-    if (!current || current.agent !== agent || isExpired(current, now)) {
-      missing.push({ key, lease: current });
+    if (!current || isExpired(current, now) || !isMine(current, identity)) {
+      const expired = !current || isExpired(current, now);
+      missing.push({ key, lease: current, reason: !expired && current.agent === identity.agent ? "instance" : "holder" });
       continue;
     }
     updates.push({ ref, old: entry.sha, value: { ...current, expiresAt: new Date(now + ttlMs).toISOString() } });
@@ -123,7 +143,7 @@ export function renew(repo, { keys, agent, ttlMs = DEFAULT_TTL_MS }) {
  * proved ownership, so a lease reclaimed by another agent between the read and the
  * delete is left alone and reported as notMine.
  */
-export function release(repo, { keys, agent }) {
+export function release(repo, { keys, identity }) {
   const released = [];
   const notMine = [];
   for (const rawKey of keys) {
@@ -132,7 +152,7 @@ export function release(repo, { keys, agent }) {
     const entry = readRefEntry(repo, ref);
     if (!entry.exists) continue;
     const current = entry.value;
-    if (!current || current.agent !== agent) { notMine.push({ key, lease: current }); continue; }
+    if (!current || !isMine(current, identity)) { notMine.push({ key, lease: current }); continue; }
     if (deleteRef(repo, ref, entry.sha)) { released.push(key); continue; }
     const after = readRefEntry(repo, ref);
     notMine.push({ key, lease: after.value, changed: true });

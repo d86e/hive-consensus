@@ -73,7 +73,7 @@ export function commonDir(keys) {
  * Guard a tool call: grant (and auto-sign) the leases it needs, or deny it.
  * Returns { ok, keys, collapsed, denied: [{ key, message }], skipped }.
  */
-export function guard(repo, { paths, agent, task, ttlMs = DEFAULT_TTL_MS, maxLeases = 32 }) {
+export function guard(repo, { paths, identity, task, ttlMs = DEFAULT_TTL_MS, maxLeases = 32 }) {
   const keys = [];
   const denied = [];
   const skipped = [];
@@ -95,7 +95,7 @@ export function guard(repo, { paths, agent, task, ttlMs = DEFAULT_TTL_MS, maxLea
     }
   }
 
-  const result = claim(repo, { keys: guarded, agent, task, ttlMs });
+  const result = claim(repo, { keys: guarded, identity, task, ttlMs });
   if (!result.granted) {
     return {
       ok: false,
@@ -104,12 +104,17 @@ export function guard(repo, { paths, agent, task, ttlMs = DEFAULT_TTL_MS, maxLea
       skipped,
       denied: result.denied.map((entry) => ({
         key: entry.key,
-        message: entry.lease ? describeDenied(entry.lease) : "lease unavailable, retry",
+        message:
+          entry.reason === "instance"
+            ? "held by another instance of " + identity.agent + " (same HIVE_AGENT, different HIVE_INSTANCE)"
+            : entry.lease
+              ? describeDenied(entry.lease)
+              : "lease unavailable, retry",
       })),
     };
   }
 
-  publish(repo, { agent, task, state: "working", files: guarded });
-  append(repo, { actor: agent, kind: "guard", keys: guarded, ttlMs, collapsed });
+  publish(repo, { agent: identity.agent, task, state: "working", files: guarded });
+  append(repo, { actor: identity.agent, kind: "guard", keys: guarded, ttlMs, collapsed });
   return { ok: true, keys: guarded, denied: [], skipped, collapsed };
 }

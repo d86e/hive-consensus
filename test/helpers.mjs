@@ -82,6 +82,28 @@ export function write(dir, file, content) {
 export function board(dir) {
   return JSON.parse(hive(dir, ["board", "--json"]).stdout);
 }
+export function readEvents(dir) {
+  const file = path.join(dir, ".hive", "events.jsonl");
+  if (!fs.existsSync(file)) return [];
+  return fs
+    .readFileSync(file, "utf8")
+    .split(String.fromCharCode(10))
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+/** git commit with a controlled environment; returns the raw result, failures included. */
+export function gitCommit(dir, message, env = {}, args = []) {
+  return spawnSync("git", ["commit", "-qm", message, ...args], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
+}
+
+export function head(dir) {
+  return git(dir, ["rev-parse", "HEAD"]);
+}
 
 export const LEASE_NS = "refs/hive/v1/lease";
 

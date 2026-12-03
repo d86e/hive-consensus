@@ -3,8 +3,9 @@ import path from "node:path";
 import { git, out } from "./git.js";
 import { repoInfo } from "./repo.js";
 import { init } from "./init.js";
-import { agentId, list as boardList, publish, render as renderBoard, stableAgent, unpublish } from "./board.js";
-import { claim, describeDenied, formatDuration, isExpired, listLeases, parseTtl, release, remainingMs, renew } from "./lease.js";
+import { list as boardList, publish, render as renderBoard, unpublish } from "./board.js";
+import { agentId, currentIdentity, instanceFor, stableAgent } from "./identity.js";
+import { claim, describeDenied, describeHolder, formatDuration, isExpired, isMine, listLeases, parseTtl, release, renew } from "./lease.js";
 import { getMode, setMode } from "./mode.js";
 import { add as addLesson, list as listLessons, recall } from "./lessons.js";
 import { append } from "./events.js";
@@ -34,7 +35,9 @@ const USAGE = [
   "",
   "ENVIRONMENT",
   "  HIVE_AGENT=name        identity used for leases and the board",
-  "  HIVE_DISABLE=1         skip the pre-commit lease check once",
+  "  HIVE_INSTANCE=name     distinguishes processes that share one HIVE_AGENT",
+  "                         (leases are yours only when agent and instance both match)",
+  "  HIVE_DISABLE=1         skip the hook lease check once (recorded as commit_bypass)",
 ].join("\n");
 
 function fail(message, code = 1) {
@@ -72,9 +75,10 @@ function parseCommon(argv, { allowTtl = false, allowPin = false } = {}) {
   return out;
 }
 
-function currentAgent(repo, explicit) {
+/** Resolve the identity pair for a command; --agent overrides the environment. */
+function identityFor(repo, explicit) {
   if (explicit) process.env.HIVE_AGENT = explicit;
-  return agentId(repo);
+  return currentIdentity(repo);
 }
 
 function commandInit(argv) {
@@ -98,33 +102,38 @@ function commandClaim(argv) {
   const options = parseCommon(argv, { allowTtl: true });
   if (options.keys.length === 0) fail("claim needs at least one path", 2);
   const repo = repoInfo(process.cwd());
-  const agent = currentAgent(repo, options.agent);
+  const identity = identityFor(repo, options.agent);
   const mode = getMode(repo);
   if (mode.mode === "freeze" && !options.force) {
     fail("mode is freeze" + (mode.reason ? ": " + mode.reason : "") + " (use --force to override)", 2);
   }
 
   const ttlMs = parseTtl(options.ttl);
-  const result = claim(repo, { keys: options.keys, agent, task: options.task, ttlMs });
+  const result = claim(repo, { keys: options.keys, identity, task: options.task, ttlMs });
 
   if (!result.granted) {
     for (const entry of result.denied) {
-      const detail = entry.lease ? describeDenied(entry.lease) : "unavailable";
+      const detail =
+        entry.reason === "instance"
+          ? "held by another instance of " + identity.agent + " (set that worker's HIVE_INSTANCE, or renew from it)"
+          : entry.lease
+            ? describeDenied(entry.lease)
+            : "unavailable";
       process.stderr.write("hive: " + entry.key + " — " + detail + "\n");
     }
-    append(repo, { actor: agent, kind: "claim_failed", keys: options.keys });
+    append(repo, { actor: identity.agent, kind: "claim_failed", keys: options.keys });
     process.exit(2);
   }
 
-  publish(repo, { agent, task: options.task || "", state: "working", files: options.keys });
-  append(repo, { actor: agent, kind: "claim", keys: options.keys, ttlMs });
-  if (options.json) process.stdout.write(JSON.stringify({ granted: true, agent, keys: options.keys, ttl: formatDuration(ttlMs) }, null, 2) + "\n");
-  else process.stdout.write("granted " + agent + " " + options.keys.join(", ") + " for " + formatDuration(ttlMs) + "\n");
+  publish(repo, { agent: identity.agent, task: options.task || "", state: "working", files: options.keys });
+  append(repo, { actor: identity.agent, kind: "claim", keys: options.keys, ttlMs });
+  if (options.json) process.stdout.write(JSON.stringify({ granted: true, agent: identity.agent, keys: options.keys, ttl: formatDuration(ttlMs) }, null, 2) + "\n");
+  else process.stdout.write("granted " + identity.agent + " " + options.keys.join(", ") + " for " + formatDuration(ttlMs) + "\n");
 }
 
-function ownKeys(repo, agent, keys) {
+function ownKeys(repo, identity, keys) {
   if (keys.length > 0) return keys;
-  return listLeases(repo).filter((entry) => entry.value.agent === agent).map((entry) => entry.key);
+  return listLeases(repo).filter((entry) => isMine(entry.value, identity)).map((entry) => entry.key);
 }
 
 function commandGuard(argv) {
@@ -132,6 +141,7 @@ function commandGuard(argv) {
   const repo = repoInfo(process.cwd());
   if (options.agent) process.env.HIVE_AGENT = options.agent;
   const agent = stableAgent(repo);
+  const identity = { agent, instance: instanceFor(agent) };
   const mode = getMode(repo);
   if (mode.mode === "freeze" && !options.force) {
     fail("mode is freeze" + (mode.reason ? ": " + mode.reason : "") + " (use --force to override)", 2);
@@ -146,7 +156,7 @@ function commandGuard(argv) {
   if (paths.length === 0) fail("guard: no paths (pass paths or --from-stdin)", 2);
 
   const ttlMs = parseTtl(options.ttl);
-  const result = guard(repo, { paths, agent, task: options.task, ttlMs, maxLeases: options.maxLeases || 32 });
+  const result = guard(repo, { paths, identity, task: options.task, ttlMs, maxLeases: options.maxLeases || 32 });
 
   if (!result.ok) {
     for (const entry of result.denied) process.stderr.write("hive: " + entry.key + " — " + entry.message + "\n");
@@ -164,38 +174,43 @@ function commandGuard(argv) {
 function commandRenew(argv) {
   const options = parseCommon(argv, { allowTtl: true });
   const repo = repoInfo(process.cwd());
-  const agent = currentAgent(repo, options.agent);
-  const keys = ownKeys(repo, agent, options.keys);
+  const identity = identityFor(repo, options.agent);
+  const keys = ownKeys(repo, identity, options.keys);
   if (keys.length === 0) fail("nothing to renew", 2);
-  const result = renew(repo, { keys, agent, ttlMs: parseTtl(options.ttl) });
+  const result = renew(repo, { keys, identity, ttlMs: parseTtl(options.ttl) });
   if (!result.renewed) {
-    for (const entry of result.missing) process.stderr.write("hive: not yours or expired: " + entry.key + "\n");
+    for (const entry of result.missing) {
+      if (entry.reason === "instance") {
+        process.stderr.write("hive: " + entry.key + " — held by another instance of " + identity.agent + "; renew it from that worker\n");
+      } else {
+        process.stderr.write("hive: not yours or expired: " + entry.key + "\n");
+      }
+    }
     if (result.conflict) process.stderr.write("hive: lease changed while renewing; retry\n");
     process.exit(2);
   }
-  publish(repo, { agent, task: options.task || "", state: "working", files: keys });
-  append(repo, { actor: agent, kind: "renew", keys });
+  publish(repo, { agent: identity.agent, task: options.task || "", state: "working", files: keys });
+  append(repo, { actor: identity.agent, kind: "renew", keys });
   process.stdout.write("renewed " + keys.join(", ") + "\n");
 }
 
 function commandRelease(argv) {
   const options = parseCommon(argv);
   const repo = repoInfo(process.cwd());
-  const agent = currentAgent(repo, options.agent);
-  const keys = ownKeys(repo, agent, options.keys);
-  const result = release(repo, { keys, agent });
+  const identity = identityFor(repo, options.agent);
+  const keys = ownKeys(repo, identity, options.keys);
+  const result = release(repo, { keys, identity });
   if (result.released.length > 0) {
     process.stdout.write("released " + result.released.join(", ") + "\n");
-    append(repo, { actor: agent, kind: "release", keys: result.released });
+    append(repo, { actor: identity.agent, kind: "release", keys: result.released });
   } else {
     process.stdout.write("nothing to release\n");
   }
-  const stillMine = listLeases(repo).filter((entry) => entry.value.agent === agent);
-  if (stillMine.length === 0) unpublish(repo, agent);
-  else publish(repo, { agent, task: options.task || "", state: "working", files: stillMine.map((entry) => entry.key) });
+  const stillMine = listLeases(repo).filter((entry) => isMine(entry.value, identity));
+  if (stillMine.length === 0) unpublish(repo, identity.agent);
+  else publish(repo, { agent: identity.agent, task: options.task || "", state: "working", files: stillMine.map((entry) => entry.key) });
   for (const entry of result.notMine) {
-    const holder = entry.lease && entry.lease.agent ? entry.lease.agent : "another process";
-    process.stderr.write("hive: held by " + holder + ": " + entry.key + (entry.changed ? " (changed while releasing)" : "") + "\n");
+    process.stderr.write("hive: held by " + describeHolder(entry.lease) + ": " + entry.key + (entry.changed ? " (changed while releasing)" : "") + "\n");
   }
 }
 
