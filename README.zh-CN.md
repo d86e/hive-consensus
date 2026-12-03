@@ -19,7 +19,7 @@ refs/hive/v1/mode              free，或测试红了之后的 freeze
 
 因为是 git，一次 git push 就把租约和代码一起带走，谁 fetch 谁看到同一块看板。
 
-> 约 700 行 · 零依赖 · git >= 2.40
+> 约 1.7k 行源码 · 零依赖 · git >= 2.40
 
 **给谁用**：多个 agent（或 agent 加人）共用一个 checkout；不允许多干一遍的蜂群；不想为了协调而搭服务的人。
 

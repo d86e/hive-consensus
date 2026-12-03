@@ -19,7 +19,7 @@ refs/hive/v1/mode              free, or freeze while tests are red
 
 Because it is git, a git push carries the leases with the code, and any agent that fetches sees the same board.
 
-> ~700 lines, zero dependencies, git >= 2.40
+> ~1.7k lines of source, zero dependencies, git >= 2.40
 
 **Built for**: several agents (or agents and humans) sharing one checkout; swarms that must not duplicate work; teams that want coordination without standing up infrastructure.
 

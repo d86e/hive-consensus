@@ -65,7 +65,8 @@ Consensus hardening: fixes the 7 BLOCKERs and the M1 MAJOR from
   sharing `HIVE_AGENT`; same-worker re-claim; `commit_bypass` event; directory/file
   containment in claim and hooks; refused non-fast-forward merge, fast-forward merge,
   cherry-pick, revert and rebase; fail-closed hook resolution at commit time.
-  25 new tests (49 total).
+  A chained reference-transaction hook is tested too (stdin replay).
+  26 new tests (50 total).
 ## [1.3.0] - 2026-12-04
 
 ### Changed

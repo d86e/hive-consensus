@@ -38,13 +38,20 @@ jobs:
           node "$GITHUB_WORKSPACE/bin/hive.js" init
           node "$GITHUB_WORKSPACE/bin/hive.js" doctor
           HIVE_AGENT=ci node "$GITHUB_WORKSPACE/bin/hive.js" claim src/auth.ts --task ci
+          # Make the installed hooks resolve this checkout without the npm registry.
+          mkdir -p "$repo/.ci-bin"
+          printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v node)" "$GITHUB_WORKSPACE/bin/hive.js" > "$repo/.ci-bin/hive-consensus"
+          chmod +x "$repo/.ci-bin/hive-consensus"
+          export PATH="$repo/.ci-bin:$PATH"
           for hook in pre-commit pre-merge-commit reference-transaction; do
             sh -n ".git/hooks/$hook"
           done
           # The gate must refuse, not skip, a commit to a path leased to another agent.
           echo "tamper" >> src/auth.ts
-          git add -A
+          git add src/auth.ts
           if HIVE_AGENT=other git commit -qm blocked; then
             echo "expected the hook to refuse a commit to a leased path" >&2
             exit 1
           fi
+          # The holder is not blocked by its own lease.
+          HIVE_AGENT=ci git commit -qm holder-edit

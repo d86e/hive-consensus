@@ -135,3 +135,21 @@ test("an unresolvable CLI refuses a real commit with the repair command", () => 
   assert.match(blocked.stderr, /npm install --save-dev hive-consensus/);
   assert.equal(head(dir), before);
 });
+test("a replaced reference-transaction hook is chained with the same stdin", () => {
+  const dir = makeRepo();
+  const hookPath = path.join(dir, ".git", "hooks", "reference-transaction");
+  const log = path.join(dir, ".git", "previous-tx.log");
+  fs.writeFileSync(hookPath, "#!/bin/sh" + NL + "cat >> .git/previous-tx.log" + NL);
+  fs.chmodSync(hookPath, 0o755);
+
+  const init = hive(dir, ["init"]);
+  assert.equal(init.status, 0, init.stderr);
+  assert.ok(fs.existsSync(path.join(dir, ".git", "hooks", "reference-transaction.hive-previous")));
+
+  write(dir, "other.txt", "chained" + NL);
+  git(dir, ["add", "-A"]);
+  const commit = runRealGit(dir, ["commit", "-qm", "chained"]);
+  assert.equal(commit.status, 0, commit.stderr);
+  const seen = fs.readFileSync(log, "utf8");
+  assert.match(seen, /refs\/heads\/main/, "the chained hook must receive the ref update lines");
+});
