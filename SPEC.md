@@ -169,7 +169,7 @@ returned. scope accepts comma-separated globs where ** matches across directorie
 
 ## 11. Requirements
 
-- git >= 2.40 (update-ref --stdin transactions; merge-tree in the companion tool).
+- git >= 2.40 (update-ref --stdin transactions).
 - A filesystem with atomic rename (any POSIX filesystem).
 - No network access is required or attempted.
 
