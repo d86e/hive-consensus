@@ -23,9 +23,23 @@ const SNIPPET = [
   "<!-- hive-consensus:end -->",
 ].join("\n");
 
-function shim(hookName) {
+/**
+ * hive is a gate, so it runs before any hook it replaced. merge-on-commit
+ * installs itself the other way round (previous first, then itself), so in both
+ * install orders the order is: hive -> merge-on-commit.
+ */
+function shim(hookName, previousPath) {
   const lines = ["#!/bin/sh", MARKER];
-  lines.push("exec " + JSON.stringify(process.execPath) + " " + JSON.stringify(CLI) + " hook " + hookName + " \"$@\"");
+  lines.push(JSON.stringify(process.execPath) + " " + JSON.stringify(CLI) + " hook " + hookName + " \"$@\"");
+  lines.push("status=$?");
+  lines.push("if [ $status -ne 0 ]; then exit $status; fi");
+  if (previousPath) {
+    lines.push("if [ -x " + JSON.stringify(previousPath) + " ]; then");
+    lines.push("  " + JSON.stringify(previousPath) + " \"$@\"");
+    lines.push("  exit $?");
+    lines.push("fi");
+  }
+  lines.push("exit 0");
   return lines.join("\n") + "\n";
 }
 
@@ -46,10 +60,12 @@ function installHook(hooksDir, hookName, force) {
         fs.chmodSync(backup, 0o755);
         previous = backup;
       }
+    } else if (fs.existsSync(backup)) {
+      previous = backup;
     }
   }
 
-  fs.writeFileSync(target, shim(hookName));
+  fs.writeFileSync(target, shim(hookName, previous));
   fs.chmodSync(target, 0o755);
   return { hook: hookName, installed: target, previous };
 }

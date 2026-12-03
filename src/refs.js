@@ -2,6 +2,13 @@ import { git, out } from "./git.js";
 
 export const NS = "refs/hive/v1";
 
+/**
+ * Every keyed ref ends with this leaf component. Without it a lease on "src"
+ * (a ref file) and a lease on "src/auth.ts" (which needs "src" to be a
+ * directory) collide in the loose ref store.
+ */
+export const KEY_LEAF = "__key__";
+
 /** Encode one path segment so it is a legal git ref component. */
 function encodeSegment(segment) {
   let value = encodeURIComponent(segment);
@@ -20,7 +27,13 @@ export function toRefKey(input) {
 }
 
 export function refName(kind, key) {
-  return NS + "/" + kind + "/" + key;
+  return NS + "/" + kind + "/" + key + "/" + KEY_LEAF;
+}
+
+/** Inverse of refName: strip the prefix and the leaf component. */
+export function keyFromRef(kind, ref) {
+  const prefix = NS + "/" + kind + "/";
+  return ref.slice(prefix.length, -(KEY_LEAF.length + 1));
 }
 
 /** Read the JSON blob a ref points at, or null. */
@@ -88,10 +101,8 @@ export function listRefs(repo, kind) {
   const prefix = NS + "/" + kind + "/";
   const raw = git(["for-each-ref", "--format=%(refname)", prefix], { cwd: repo.top }).stdout.trim();
   if (!raw) return [];
-  return raw.split("\n").filter(Boolean).map((ref) => ({
-    kind,
-    ref,
-    key: ref.slice(prefix.length),
-    value: readRef(repo, ref),
-  }));
+  return raw
+    .split("\n")
+    .filter((ref) => ref.endsWith("/" + KEY_LEAF))
+    .map((ref) => ({ kind, ref, key: keyFromRef(kind, ref), value: readRef(repo, ref) }));
 }

@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.2] - 2026-12-03
+
+### Fixed
+
+- Ref layout: every keyed ref now ends with a literal __key__ component. A lease on a
+  directory (src) and a lease on a file inside it (src/auth.ts) previously collided in
+  the loose ref store ("cannot lock ref ... exists"). Leases created by 1.1.1 and earlier
+  live under the old layout: they are ignored by this version and expire on their own.
+- pre-commit chaining: hive now runs before the hook it replaces and then chains it, so
+  hive + merge-on-commit keep the intended order (gate, then merge) in either install
+  order. A blocking gate also prevents the chained hook from running.
+
+### Added
+
+- Tests: directory/file lease coexistence, and hook chaining order.
+
 ## [1.1.1] - 2026-12-03
 
 ### Changed
@@ -36,6 +52,7 @@ All notable changes to this project are documented here. The format follows
 - hive doctor: checks node, git, hook installation, mode and active leases.
 - Local telemetry in .hive/events.jsonl (gitignored).
 
+[1.1.2]: https://github.com/d86e/hive-consensus/releases/tag/v1.1.2
 [1.1.1]: https://github.com/d86e/hive-consensus/releases/tag/v1.1.1
 [1.1.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.1.0
 [1.0.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.0.0

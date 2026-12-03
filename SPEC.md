@@ -26,13 +26,19 @@ different major version rather than guessing.
 
 | Ref | Value | Written by |
 | --- | --- | --- |
-| refs/hive/v1/lease/<key> | lease blob | the holder, via CAS |
-| refs/hive/v1/board/<agent-key> | board blob | that agent only |
+| refs/hive/v1/lease/<key>/__key__ | lease blob | the holder, via CAS |
+| refs/hive/v1/board/<agent-key>/__key__ | board blob | that agent only |
 | refs/hive/v1/mode | mode blob | the coordinator or CI |
 
 <key> is a repository-relative path with forward slashes, or a synthetic key such
 as conflict/<id>. Each path segment is percent-encoded; a segment that would start
 with a dot is prefixed with %2E, and a segment ending in .lock has that dot encoded.
+
+Every keyed ref ends with the literal component __key__. It makes every ref a leaf:
+without it, a lease on src (ref refs/hive/v1/lease/src) and a lease on src/auth.ts
+(which needs src to be a directory) cannot both exist in the loose ref store, and git
+fails with "cannot lock ref ... exists". Implementations MUST append the leaf and MUST
+ignore refs under the namespace that do not end with it.
 
 ## 3. Blobs
 

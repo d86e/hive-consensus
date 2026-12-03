@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { board, git, hive, makeRepo, write } from "./helpers.mjs";
 
@@ -28,7 +30,7 @@ test("claiming two paths is all-or-nothing", () => {
 
   const result = hive(dir, ["claim", "src/auth.ts", "src/db.ts"], { agent: "agent-B" });
   assert.equal(result.status, 2);
-  assert.equal(git(dir, ["for-each-ref", "refs/hive/v1/lease", "--format=%(refname)"]), "refs/hive/v1/lease/src/db.ts");
+  assert.equal(git(dir, ["for-each-ref", "refs/hive/v1/lease", "--format=%(refname)"]), "refs/hive/v1/lease/src/db.ts/__key__");
 });
 
 test("release frees the path", () => {
@@ -130,4 +132,46 @@ test("a conflict id is claimable like a path", () => {
   assert.equal(hive(dir, ["claim", "conflict/6195547c6ba1"], { agent: "agent-B" }).status, 2);
   const rows = board(dir);
   assert.deepEqual(rows[0].files, ["conflict/6195547c6ba1"]);
+});
+
+test("a directory lease and a file lease in it coexist", () => {
+  const dir = makeRepo();
+  assert.equal(hive(dir, ["claim", "src"], { agent: "agent-A" }).status, 0);
+  assert.equal(hive(dir, ["claim", "src/auth.ts"], { agent: "agent-B" }).status, 0);
+  const refs = git(dir, ["for-each-ref", "refs/hive/v1/lease", "--format=%(refname)"]).split("\n");
+  assert.equal(refs.length, 2);
+  assert.ok(refs.some((ref) => ref === "refs/hive/v1/lease/src/__key__"));
+  assert.ok(refs.some((ref) => ref === "refs/hive/v1/lease/src/auth.ts/__key__"));
+});
+
+test("a replaced pre-commit hook runs after hive, and not when hive blocks", () => {
+  const dir = makeRepo();
+  const hookPath = path.join(dir, ".git", "hooks", "pre-commit");
+  fs.writeFileSync(hookPath, "#!/bin/sh\necho ran >> .git/previous-ran\n");
+  fs.chmodSync(hookPath, 0o755);
+
+  const init = hive(dir, ["init"]);
+  assert.equal(init.status, 0, init.stderr);
+  const shim = fs.readFileSync(hookPath, "utf8");
+  assert.ok(shim.indexOf("hook pre-commit") < shim.indexOf("hive-previous"), "hive must run first");
+
+  hive(dir, ["claim", "src/auth.ts"], { agent: "agent-A" });
+  write(dir, "src/auth.ts", "blocked\n");
+  git(dir, ["add", "-A"]);
+  const blocked = spawnSync("git", ["commit", "-qm", "x"], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, HIVE_AGENT: "agent-B" },
+  });
+  assert.notEqual(blocked.status, 0);
+  assert.ok(!fs.existsSync(path.join(dir, ".git", "previous-ran")), "previous hook must not run when hive blocks");
+
+  hive(dir, ["release", "src/auth.ts"], { agent: "agent-A" });
+  const allowed = spawnSync("git", ["commit", "-qm", "x"], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, HIVE_AGENT: "agent-B" },
+  });
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.ok(fs.existsSync(path.join(dir, ".git", "previous-ran")), "previous hook must run when hive allows");
 });

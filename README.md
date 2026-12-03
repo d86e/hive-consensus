@@ -110,11 +110,27 @@ A lease is a JSON blob in refs/hive/v1/lease/<path>. Claiming is a compare-and-s
 3. otherwise take the ref with git update-ref <ref> <new> <old>, where old is what you just read (all zeros when the ref does not exist);
 4. several paths are claimed in one update-ref --stdin transaction, so it is all-or-nothing.
 
+Keys are encoded into the ref path with a fixed leaf component: a lease on src/auth.ts
+lives at refs/hive/v1/lease/src/auth.ts/__key__. The leaf is what keeps a lease on a
+directory (src) from colliding with a lease on a file inside it — git would otherwise
+refuse to create a ref where a ref file already occupies a directory.
+
 An expired lease is taken over freely: **the lease is an efficiency device, not a lock.** If two agents do write anyway, the code is not lost — merge-on-commit merges it.
 
 ## Coordination state is not code
 
 Leases, board entries, the mode and the events log never touch your working tree. They are refs and files under .hive/, so they do not create conflicts and do not appear in git status as modified sources.
+
+## Next to merge-on-commit
+
+Both tools install .git/hooks/pre-commit, and they are designed to run in this order:
+
+1. **hive** — identity and lease gate; a commit to someone else's path stops here;
+2. **merge-on-commit** — three-way merges stale content into the commit.
+
+hive init prepends itself to the hook it replaces; merge-on-commit appends itself after
+the hook it replaces. Whichever you install second, the order is the same, and removing
+one leaves the other working.
 
 ## Limits
 

@@ -108,11 +108,25 @@ hive mode free
 3. 否则用 git update-ref <ref> <new> <old> 拿下，old 就是刚读到的值（不存在则为全零）；
 4. 多个路径在同一个 update-ref --stdin 事务里提交，要么全拿，要么全不拿。
 
+key 会带一个固定的叶子段写进 ref 路径：src/auth.ts 的租约落在
+refs/hive/v1/lease/src/auth.ts/__key__。这个叶子段是为了避免"目录的租约"和"目录里文件的租约"
+在 ref 文件系统里撞车——否则 git 会因为"该位置已是文件、无法创建目录"而拒绝创建 ref。
+
 过期的租约可以直接抢：**租约是效率工具，不是锁。** 真发生了双写，代码也不会丢——merge-on-commit 会合。
 
 ## 协调状态不是代码
 
 租约、看板、模式、事件日志都不碰工作区。它们是 ref 和 .hive/ 下的文件，所以不会产生冲突，也不会让 git status 里冒出"被改的源码"。
+
+## 和 merge-on-commit 共存
+
+两个工具都装 .git/hooks/pre-commit，设计上的顺序是：
+
+1. **hive** —— 身份与租约门禁；提交别人持有的路径会在这里被拦下；
+2. **merge-on-commit** —— 对陈旧内容做三方合并，再让提交继续。
+
+hive init 会把自己插到被替换钩子的前面，merge-on-commit 会把自己接在后面。无论先装哪个，
+顺序都一样；卸掉其中一个，另一个仍然可用。
 
 ## 限制
 
