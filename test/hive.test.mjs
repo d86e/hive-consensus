@@ -175,12 +175,14 @@ test("a replaced pre-commit hook runs after hive, and not when hive blocks", () 
   assert.equal(allowed.status, 0, allowed.stderr);
   assert.ok(fs.existsSync(path.join(dir, ".git", "previous-ran")), "previous hook must run when hive allows");
 });
-function hiveStdin(cwd, args, stdin, agent) {
+function hiveStdin(cwd, args, stdin, agent, extra = {}) {
+  const env = { ...process.env, ...extra };
+  if (agent) env.HIVE_AGENT = agent;
   const result = spawnSync(process.execPath, [CLI, ...args], {
     cwd,
     encoding: "utf8",
     input: stdin,
-    env: { ...process.env, ...(agent ? { HIVE_AGENT: agent } : {}) },
+    env,
   });
   return { status: result.status, stdout: result.stdout || "", stderr: result.stderr || "" };
 }
@@ -222,4 +224,15 @@ test("guard collapses a huge multi-file payload onto the common directory", () =
   const result = hiveStdin(dir, ["guard", "--from-stdin", "--max-leases", "8"], payload, "agent-A");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /guarded agent-A src\/pkg/);
+});
+test("guard keeps one stable identity across hook processes", () => {
+  const dir = makeRepo();
+  for (const file of ["src/auth.ts", "src/other.ts"]) {
+    const payload = JSON.stringify({ tool_input: { file_path: file } });
+    const result = hiveStdin(dir, ["guard", "--from-stdin"], payload, null, { HIVE_AGENT: "" });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  const rows = board(dir);
+  assert.equal(rows.length, 1, JSON.stringify(rows));
+  assert.match(rows[0].agent, /^toolguard@/);
 });

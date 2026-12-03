@@ -3,7 +3,7 @@ import path from "node:path";
 import { git, out } from "./git.js";
 import { repoInfo } from "./repo.js";
 import { init } from "./init.js";
-import { agentId, list as boardList, publish, render as renderBoard, unpublish } from "./board.js";
+import { agentId, list as boardList, publish, render as renderBoard, stableAgent, unpublish } from "./board.js";
 import { claim, describeDenied, formatDuration, isExpired, listLeases, parseTtl, release, remainingMs, renew } from "./lease.js";
 import { getMode, setMode } from "./mode.js";
 import { add as addLesson, list as listLessons, recall } from "./lessons.js";
@@ -125,7 +125,8 @@ function ownKeys(repo, agent, keys) {
 function commandGuard(argv) {
   const options = parseCommon(argv, { allowTtl: true });
   const repo = repoInfo(process.cwd());
-  const agent = currentAgent(repo, options.agent);
+  if (options.agent) process.env.HIVE_AGENT = options.agent;
+  const agent = stableAgent(repo);
   const mode = getMode(repo);
   if (mode.mode === "freeze" && !options.force) {
     fail("mode is freeze" + (mode.reason ? ": " + mode.reason : "") + " (use --force to override)", 2);
