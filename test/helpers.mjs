@@ -16,11 +16,25 @@ export function git(cwd, args, options = {}) {
   return result.stdout.trim();
 }
 
+/**
+ * The ambient identity must not leak into a test: a checkout that runs tests
+ * from inside a Hive worker inherits HIVE_AGENT/HIVE_INSTANCE, and a leaked
+ * instance would make a claim announce itself under that instance. Tests that
+ * need an identity pass it explicitly.
+ */
+export function cleanEnv(extra = {}) {
+  const env = { ...process.env };
+  delete env.HIVE_AGENT;
+  delete env.HIVE_INSTANCE;
+  delete env.HIVE_DISABLE;
+  return { ...env, ...extra };
+}
+
 export function hive(cwd, args, { agent, env } = {}) {
   const result = spawnSync(process.execPath, [CLI, ...args], {
     cwd,
     encoding: "utf8",
-    env: { ...process.env, ...(agent ? { HIVE_AGENT: agent } : {}), ...(env || {}) },
+    env: cleanEnv({ ...(agent ? { HIVE_AGENT: agent } : {}), ...(env || {}) }),
   });
   return { status: result.status, stdout: result.stdout || "", stderr: result.stderr || "" };
 }
@@ -30,7 +44,7 @@ export function hiveAsync(cwd, args, { agent, env } = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [CLI, ...args], {
       cwd,
-      env: { ...process.env, ...(agent ? { HIVE_AGENT: agent } : {}), ...(env || {}) },
+      env: cleanEnv({ ...(agent ? { HIVE_AGENT: agent } : {}), ...(env || {}) }),
     });
     let stdout = "";
     let stderr = "";
@@ -101,7 +115,7 @@ export function gitCommit(dir, message, env = {}, args = []) {
   return spawnSync("git", ["commit", "-qm", message, ...args], {
     cwd: dir,
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    env: cleanEnv(env),
   });
 }
 
@@ -196,5 +210,5 @@ export function toolsWithoutHive(dir) {
 
 /** Run the real git by absolute path with a controlled environment. */
 export function runRealGit(dir, args, env = {}) {
-  return spawnSync(realGit(), args, { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } });
+  return spawnSync(realGit(), args, { cwd: dir, encoding: "utf8", env: cleanEnv(env) });
 }

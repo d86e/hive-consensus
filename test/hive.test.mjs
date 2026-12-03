@@ -11,6 +11,7 @@ function atOffset(ms) {
 
 function hiveStdin(cwd, args, stdin, agent, extra = {}) {
   const env = { ...process.env, ...extra };
+  delete env.HIVE_INSTANCE;
   if (agent) env.HIVE_AGENT = agent;
   const result = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", input: stdin, env });
   return { status: result.status, stdout: result.stdout || "", stderr: result.stderr || "" };
