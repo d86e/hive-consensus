@@ -153,3 +153,14 @@ test("a replaced reference-transaction hook is chained with the same stdin", () 
   const seen = fs.readFileSync(log, "utf8");
   assert.match(seen, /refs\/heads\/main/, "the chained hook must receive the ref update lines");
 });
+test("hive state refs do not need the hook CLI to be resolvable", () => {
+  const dir = makeRepo();
+  fs.rmSync(path.join(dir, "node_modules"), { recursive: true, force: true });
+  const env = { PATH: toolsWithoutHive(dir) };
+  const claim = hive(dir, ["claim", "src/auth.ts", "--ttl", "2m"], { agent: "agent-A", env });
+  assert.equal(claim.status, 0, claim.stderr);
+  assert.match(claim.stdout, /granted agent-A/);
+  const release = hive(dir, ["release", "src/auth.ts"], { agent: "agent-A", env });
+  assert.equal(release.status, 0, release.stderr);
+  assert.match(release.stdout, /released src\/auth.ts/);
+});

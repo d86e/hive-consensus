@@ -90,9 +90,7 @@ run_hive() {
 }
 
 __BUFFER__
-run_hive "$@"__REDIRECT__
-status=$?
-if [ "$status" -ne 0 ]; then exit "$status"; fi
+__RUN__
 previous="$(dirname "$0")/__HOOK__.hive-previous"
 if [ -x "$previous" ]; then
   "$previous" "$@"__REDIRECT__
@@ -104,19 +102,43 @@ exit 0
 function shim(hookName) {
   const referenceTransaction = hookName === "reference-transaction";
   // reference-transaction receives the ref updates on stdin; buffer it so both
-  // hive and a chained previous hook see the same input.
+  // hive and a chained previous hook see the same input. Hive's own refs
+  // (refs/hive/**, refs/notes/**) never carry a refs/heads/ line, so the CLI is
+  // only resolved when the transaction can actually land source changes. This
+  // keeps "hive claim/release/board" working even when the hook CLI cannot be
+  // resolved (and avoids a node process per state ref write).
   const buffer = referenceTransaction
     ? [
-        'stdin_copy="/tmp/hive-ref-tx.$$"',
+        'stdin_copy="/tmp/hive-ref-tx.$$' + '"',
         'cat > "$stdin_copy" || { echo "[hive] cannot buffer the reference-transaction input; refusing (fail-closed)" >&2; exit 1; }',
         "trap 'rm -f \"$stdin_copy\"' EXIT",
+        "has_branch=0",
+        'while IFS= read -r line; do',
+        '  case "$line" in',
+        '    *" refs/heads/"*) has_branch=1 ;;',
+        '  esac',
+        'done < "$stdin_copy"',
       ].join("\n")
     : "";
+  const run = referenceTransaction
+    ? [
+        'if [ "$has_branch" -eq 1 ]; then',
+        '  run_hive "$@" < "$stdin_copy"',
+        '  status=$?',
+        '  if [ "$status" -ne 0 ]; then exit "$status"; fi',
+        "fi",
+      ].join("\n")
+    : [
+        'run_hive "$@"',
+        'status=$?',
+        'if [ "$status" -ne 0 ]; then exit "$status"; fi',
+      ].join("\n");
   const redirect = referenceTransaction ? ' < "$stdin_copy"' : "";
   // Function replacements: a plain replacement string would expand "$$" in the
   // buffered stdin path to "$".
   return SHIM.replaceAll("__HOOK__", hookName)
     .replace("__BUFFER__", () => buffer)
+    .replace("__RUN__", () => run)
     .replaceAll("__REDIRECT__", () => redirect);
 }
 

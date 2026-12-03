@@ -169,6 +169,11 @@ update can land changed paths, not only `git commit`.
 | pre-merge-commit | `git merge` that creates a merge commit | the merge index (same staged check) | yes (exit 1) |
 | reference-transaction | every `refs/heads/*` update: fast-forward merge, cherry-pick, revert, rebase, reset, branch -f, ... | `git diff --name-only old new` of the commit range (or `git ls-tree` for an initial commit) | yes in the `prepared` phase (exit 1) |
 
+A reference-transaction that carries no `refs/heads/*` line (hive's own lease,
+board and mode refs, git notes) is passed through without resolving the CLI: state
+ref writes must not depend on the hook installation, and they cannot change source
+paths.
+
 The hooks share one gate, in this order:
 
 1. `HIVE_DISABLE=1`: allow, append one `commit_bypass` event (the index hooks also

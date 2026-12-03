@@ -42,6 +42,11 @@ Consensus hardening: fixes the 7 BLOCKERs and the M1 MAJOR from
   The reference-transaction hook checks the changed paths of every `refs/heads/*`
   update in its `prepared` phase, covering fast-forward merges, cherry-pick, revert
   and rebase (which run no pre-commit hook).
+- **Reference-transaction fast path.** The hook only resolves the CLI (and
+  therefore only fails closed) for transactions that update a `refs/heads/*` ref;
+  hive's own ref writes (`refs/hive/**`, `refs/notes/**`) skip it, so
+  `hive claim`, `release`, `board` and `verdict` keep working even when the
+  hook CLI cannot be resolved, without a node process per state write.
 - **B7 — an unresolvable hook CLI fails closed.** The portable hook keeps resolving
   repository node_modules → PATH → `npx --yes hive-consensus@latest`, but when none of
   them works it exits 1 with a repair command instead of skipping the check. A failed
@@ -65,8 +70,9 @@ Consensus hardening: fixes the 7 BLOCKERs and the M1 MAJOR from
   sharing `HIVE_AGENT`; same-worker re-claim; `commit_bypass` event; directory/file
   containment in claim and hooks; refused non-fast-forward merge, fast-forward merge,
   cherry-pick, revert and rebase; fail-closed hook resolution at commit time.
-  A chained reference-transaction hook is tested too (stdin replay).
-  26 new tests (50 total).
+  A chained reference-transaction hook is tested too (stdin replay), as is
+  `hive claim`/`release` with an unresolvable hook CLI.
+  27 new tests (51 total).
 ## [1.3.0] - 2026-12-04
 
 ### Changed

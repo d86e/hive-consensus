@@ -176,11 +176,17 @@ export function realGit() {
   return spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
 }
 
-/** A PATH directory with the real git and nothing else (in particular no hive). */
+/**
+ * A PATH directory with the standard tools the hooks need but no hive CLI
+ * (git, plus the POSIX utilities the installed sh hooks call).
+ */
 export function toolsWithoutHive(dir) {
   const bin = path.join(dir, ".tools");
   fs.mkdirSync(bin, { recursive: true });
-  fs.symlinkSync(realGit(), path.join(bin, "git"));
+  for (const name of ["git", "cat", "dirname", "rm", "sh"]) {
+    const found = spawnSync("sh", ["-c", "command -v " + name], { encoding: "utf8" }).stdout.trim();
+    if (found && !fs.existsSync(path.join(bin, name))) fs.symlinkSync(found, path.join(bin, name));
+  }
   return bin;
 }
 
