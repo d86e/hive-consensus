@@ -71,7 +71,8 @@ npx hive-consensus doctor      # 检查 git、钩子、当前模式和安装记�
 `node_modules/.bin` → PATH → `npx --yes hive-consensus@latest`），而不是写入安装
 机器的绝对路径。全都解析不到时**拒绝（fail-closed）**并给出修复命令——钩子跑不起来
 的仓库不会被静默放行。`hive init` 会安装三个钩子：`pre-commit`、
-`pre-merge-commit`、`reference-transaction`。
+`pre-merge-commit`、`reference-transaction`。升级 hive-consensus 后请再跑一次
+`hive init`，让已有 checkout 装上新的钩子（缺钩子时 `hive doctor` 会报 FAIL）。
 
 ## 60 秒体验
 

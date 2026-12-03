@@ -73,7 +73,9 @@ The installed hooks are portable too: they resolve hive-consensus at hook time
 instead of embedding the installing machine's paths. When none of them works they
 **fail closed** with a repair command — a repository whose hooks cannot run is not
 silently unprotected. `hive init` installs three hooks: `pre-commit`,
-`pre-merge-commit` and `reference-transaction`.
+`pre-merge-commit` and `reference-transaction`. Re-run `hive init` after upgrading
+hive-consensus so new hooks reach an existing checkout (`hive doctor` fails when one
+is missing).
 
 ## 60-second demo
 

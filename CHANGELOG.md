@@ -55,7 +55,10 @@ Consensus hardening: fixes the 7 BLOCKERs and the M1 MAJOR from
 ### Changed
 
 - `hive init` installs three hooks instead of one; `hive doctor` checks all three and
-  prints a `hooks` row.
+  prints a `hooks` row. **Upgrade note:** a repository inited by 1.3.0 or earlier has
+  only pre-commit; run `hive init` again after upgrading to install
+  `pre-merge-commit` and `reference-transaction` (doctor now fails when one is
+  missing).
 - The reference-transaction hook buffers stdin and replays it to a chained previous
   hook, so replacing another tool hook keeps it working.
 - SPEC: claim algorithm (single read, coverage), lease state machine, identity and
