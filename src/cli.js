@@ -8,6 +8,7 @@ import { claim, describeDenied, formatDuration, isExpired, listLeases, parseTtl,
 import { getMode, setMode } from "./mode.js";
 import { add as addLesson, list as listLessons, recall } from "./lessons.js";
 import { append } from "./events.js";
+import { extractPaths, guard, parsePayload } from "./guard.js";
 import { preCommit } from "./hooks.js";
 import { addVerdict, listVerdicts, showVerdict } from "./verdict.js";
 
@@ -19,6 +20,8 @@ const USAGE = [
   "USAGE",
   "  hive init [--force]                       install the pre-commit hook and .hive/",
   "  hive claim <path...> [--task T] [--ttl 5m]  claim paths (exit 2 when held)",
+  "  hive guard <path...> [--from-stdin] [--ttl 5m] [--max-leases 32]",
+  "                                            pre-tool-use gate: claim on demand, exit 2 to block",
   "  hive renew [<path...>] [--ttl 5m]          extend your leases",
   "  hive release [<path...>]                   drop your leases",
   "  hive board [--json] [--all]                who is doing what",
@@ -51,7 +54,7 @@ function unknown(flag) {
 }
 
 function parseCommon(argv, { allowTtl = false } = {}) {
-  const out = { keys: [], agent: null, task: null, ttl: null, json: false, all: false, force: false, reason: null };
+  const out = { keys: [], agent: null, task: null, ttl: null, json: false, all: false, force: false, reason: null, stdin: false, maxLeases: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--agent") out.agent = takeValue(argv, i++, arg);
@@ -61,6 +64,8 @@ function parseCommon(argv, { allowTtl = false } = {}) {
     else if (arg === "--force") out.force = true;
     else if (arg === "--reason") out.reason = takeValue(argv, i++, arg);
     else if (arg === "--ttl" && allowTtl) out.ttl = takeValue(argv, i++, arg);
+    else if (arg === "--from-stdin") out.stdin = true;
+    else if (arg === "--max-leases") out.maxLeases = Number(takeValue(argv, i++, arg));
     else if (arg.startsWith("-")) unknown(arg);
     else out.keys.push(arg);
   }
@@ -115,6 +120,39 @@ function commandClaim(argv) {
 function ownKeys(repo, agent, keys) {
   if (keys.length > 0) return keys;
   return listLeases(repo).filter((entry) => entry.value.agent === agent).map((entry) => entry.key);
+}
+
+function commandGuard(argv) {
+  const options = parseCommon(argv, { allowTtl: true });
+  const repo = repoInfo(process.cwd());
+  const agent = currentAgent(repo, options.agent);
+  const mode = getMode(repo);
+  if (mode.mode === "freeze" && !options.force) {
+    fail("mode is freeze" + (mode.reason ? ": " + mode.reason : "") + " (use --force to override)", 2);
+  }
+
+  let paths = options.keys.slice();
+  if (options.stdin) {
+    const payload = parsePayload(fs.readFileSync(0, "utf8"));
+    if (payload === null) fail("guard: stdin is not JSON", 2);
+    paths = paths.concat(extractPaths(payload));
+  }
+  if (paths.length === 0) fail("guard: no paths (pass paths or --from-stdin)", 2);
+
+  const ttlMs = parseTtl(options.ttl);
+  const result = guard(repo, { paths, agent, task: options.task, ttlMs, maxLeases: options.maxLeases || 32 });
+
+  if (!result.ok) {
+    for (const entry of result.denied) process.stderr.write("hive: " + entry.key + " — " + entry.message + "\n");
+    append(repo, { actor: agent, kind: "guard_failed", keys: result.keys });
+    process.exit(2);
+  }
+
+  if (options.json) {
+    process.stdout.write(JSON.stringify({ granted: true, agent, keys: result.keys, collapsed: result.collapsed, ttl: formatDuration(ttlMs) }, null, 2) + "\n");
+  } else {
+    process.stdout.write("guarded " + agent + " " + result.keys.join(", ") + " for " + formatDuration(ttlMs) + "\n");
+  }
 }
 
 function commandRenew(argv) {
@@ -280,6 +318,7 @@ export function run(argv) {
     if (command === "-V" || command === "--version" || command === "version") return process.stdout.write(VERSION + "\n");
     if (command === "init") return commandInit(rest);
     if (command === "claim") return commandClaim(rest);
+    if (command === "guard") return commandGuard(rest);
     if (command === "renew") return commandRenew(rest);
     if (command === "release") return commandRelease(rest);
     if (command === "board") return commandBoard(rest);

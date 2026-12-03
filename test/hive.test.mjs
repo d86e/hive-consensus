@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { board, git, hive, makeRepo, write } from "./helpers.mjs";
+import { CLI, board, git, hive, makeRepo, write } from "./helpers.mjs";
 
 test("claim grants, second agent is denied with exit 2", () => {
   const dir = makeRepo();
@@ -174,4 +174,52 @@ test("a replaced pre-commit hook runs after hive, and not when hive blocks", () 
   });
   assert.equal(allowed.status, 0, allowed.stderr);
   assert.ok(fs.existsSync(path.join(dir, ".git", "previous-ran")), "previous hook must run when hive allows");
+});
+function hiveStdin(cwd, args, stdin, agent) {
+  const result = spawnSync(process.execPath, [CLI, ...args], {
+    cwd,
+    encoding: "utf8",
+    input: stdin,
+    env: { ...process.env, ...(agent ? { HIVE_AGENT: agent } : {}) },
+  });
+  return { status: result.status, stdout: result.stdout || "", stderr: result.stderr || "" };
+}
+
+test("guard grants and auto-signs from a Claude Code PreToolUse payload", () => {
+  const dir = makeRepo();
+  const payload = JSON.stringify({ tool_name: "Write", tool_input: { file_path: "src/auth.ts" } });
+  const result = hiveStdin(dir, ["guard", "--from-stdin"], payload, "agent-A");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /guarded agent-A src\/auth.ts/);
+
+  const rows = board(dir);
+  assert.equal(rows[0].agent, "agent-A");
+  assert.deepEqual(rows[0].files, ["src/auth.ts"]);
+});
+
+test("guard blocks with exit 2 and names the holder", () => {
+  const dir = makeRepo();
+  hive(dir, ["claim", "src/auth.ts"], { agent: "agent-A" });
+  const payload = JSON.stringify({ tool_input: { file_path: "src/auth.ts" } });
+  const result = hiveStdin(dir, ["guard", "--from-stdin"], payload, "agent-B");
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /agent-A/);
+  assert.equal(board(dir).length, 1);
+});
+
+test("guard refuses paths outside the repository", () => {
+  const dir = makeRepo();
+  const payload = JSON.stringify({ tool_input: { file_path: "../../etc/passwd" } });
+  const result = hiveStdin(dir, ["guard", "--from-stdin"], payload, "agent-A");
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /outside the repository/);
+});
+
+test("guard collapses a huge multi-file payload onto the common directory", () => {
+  const dir = makeRepo();
+  const paths = Array.from({ length: 40 }, (_, index) => "src/pkg/f" + index + ".ts");
+  const payload = JSON.stringify({ tool_input: { paths } });
+  const result = hiveStdin(dir, ["guard", "--from-stdin", "--max-leases", "8"], payload, "agent-A");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /guarded agent-A src\/pkg/);
 });
