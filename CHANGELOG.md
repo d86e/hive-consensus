@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-04
+
+### Added
+
+- hive guard <path...> (and --from-stdin for Claude Code / Cursor / DSH tool payloads):
+  a pre-tool-use gate that normalises paths against the repository, collapses oversized
+  multi-file edits onto their common directory (--max-leases, default 32), and claims the
+  resulting keys through the same compare-and-swap as hive claim. A held path exits 2 so
+  the host can block the write and hand the holder to the model; a free path is
+  auto-signed, published to the board and recorded as a guard event. Paths outside the
+  repository are always refused, and .git/ / .hive/ never mint a lease.
+- Guard identity is stable across the per-call hook processes: HIVE_AGENT, then
+  git config hive.agent, then toolguard@<host> (the host:pid fallback used to mint a new
+  board row on every write).
+- Tests for guard path handling, lease signing, held-path exit 2 and identity resolution.
+
 ## [1.1.2] - 2026-12-03
 
 ### Fixed
