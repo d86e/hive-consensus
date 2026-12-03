@@ -129,7 +129,8 @@ Every command appends one JSON line to .hive/events.jsonl (best effort; never fa
   "keys": ["src/auth.ts"], "ttlMs": 300000 }
 ```
 
-kind is one of claim, claim_failed, renew, release, mode, lesson, commit_blocked.
+kind is one of claim, claim_failed, renew, release, mode, lesson, commit_blocked,
+migrate.
 The file is local telemetry: it is gitignored and not part of the protocol state.
 
 ## 9. Verdicts
@@ -171,10 +172,54 @@ returned. scope accepts comma-separated globs where ** matches across directorie
 
 - git >= 2.40 (update-ref --stdin transactions).
 - A filesystem with atomic rename (any POSIX filesystem).
-- No network access is required or attempted.
+- No network access is required. The installed pre-commit hook may fall back to `npx`,
+  which contacts the npm registry, only when hive-consensus is neither in the
+  repository's node_modules nor on PATH.
 
 ## 12. Security
 
 - The hook runs with the privileges of whoever runs git commit.
 - Leases are advisory: a malicious actor can push refs directly.
 - No secrets are stored in refs; treat the board as public within the repository.
+
+## 13. Local install record
+
+`.hive/config.json` is a local record, not coordination state and not an input to
+binary resolution: commands are resolved by whichever tool invokes hive (an
+environment override, the repository's node_modules, then PATH). It is safe to
+commit. The current schema is:
+
+```json
+{
+  "schemaVersion": 2,
+  "hive": "hive-consensus",
+  "version": "1.3.0",
+  "installedAt": "2026-12-04T00:00:00.000Z"
+}
+```
+
+It MUST NOT contain the node binary, the checkout path or any other
+machine-specific value. `hive init --pin <path>` is the only opt-in exception and
+adds `pin`: an absolute path the user explicitly asked to pin; `hive doctor`
+warns that such a repository must be re-inited on another machine.
+
+Files written by 1.2.0 or earlier used `{ "version": 1, "installedAt", "cli", "node" }`.
+On read, hive migrates such a file in place exactly once: `installedAt` is kept,
+`version` becomes the package version, `cli` and `node` are dropped, and a
+`migrate` event is appended to `.hive/events.jsonl`. `hive init` rewrites the
+record unconditionally.
+
+## 14. Hook resolution
+
+The installed pre-commit hook is a portable `sh` script; it is not bound to the
+machine that ran `hive init`. At commit time it resolves the CLI in this order:
+
+1. `<repo>/node_modules/.bin/hive-consensus` (then `<repo>/node_modules/.bin/hive`);
+2. a global `hive-consensus` (then `hive`) on PATH;
+3. `npx --yes hive-consensus@latest hook pre-commit "$@"`, which may download the
+   package when it is not installed;
+4. otherwise it prints a hint and exits 0, so a missing coordinator never blocks a
+   human's commit.
+
+Only a real lease refusal (exit 1) or a tool failure is propagated; an
+unresolvable CLI is skipped.

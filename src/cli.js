@@ -11,14 +11,13 @@ import { append } from "./events.js";
 import { extractPaths, guard, parsePayload } from "./guard.js";
 import { preCommit } from "./hooks.js";
 import { addVerdict, listVerdicts, showVerdict } from "./verdict.js";
-
-const VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+import { VERSION, configChecks } from "./config.js";
 
 const USAGE = [
   "hive-consensus " + VERSION,
   "",
   "USAGE",
-  "  hive init [--force]                       install the pre-commit hook and .hive/",
+  "  hive init [--force] [--pin <path>]        install the pre-commit hook and .hive/",
   "  hive claim <path...> [--task T] [--ttl 5m]  claim paths (exit 2 when held)",
   "  hive guard <path...> [--from-stdin] [--ttl 5m] [--max-leases 32]",
   "                                            pre-tool-use gate: claim on demand, exit 2 to block",
@@ -31,7 +30,7 @@ const USAGE = [
   "  hive recall <path|query> [--limit N]       lessons that apply",
   "  hive verdict <sha> --result pass|fail [--note N]  attach a test verdict (git notes)",
   "  hive verdict show [<sha>] | list           read verdicts",
-  "  hive doctor                               check git, hooks and mode",
+  "  hive doctor                               check git, hooks, mode and config",
   "",
   "ENVIRONMENT",
   "  HIVE_AGENT=name        identity used for leases and the board",
@@ -53,8 +52,8 @@ function unknown(flag) {
   fail("unknown option: " + flag, 2);
 }
 
-function parseCommon(argv, { allowTtl = false } = {}) {
-  const out = { keys: [], agent: null, task: null, ttl: null, json: false, all: false, force: false, reason: null, stdin: false, maxLeases: null };
+function parseCommon(argv, { allowTtl = false, allowPin = false } = {}) {
+  const out = { keys: [], agent: null, task: null, ttl: null, json: false, all: false, force: false, reason: null, stdin: false, maxLeases: null, pin: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--agent") out.agent = takeValue(argv, i++, arg);
@@ -66,6 +65,7 @@ function parseCommon(argv, { allowTtl = false } = {}) {
     else if (arg === "--ttl" && allowTtl) out.ttl = takeValue(argv, i++, arg);
     else if (arg === "--from-stdin") out.stdin = true;
     else if (arg === "--max-leases") out.maxLeases = Number(takeValue(argv, i++, arg));
+    else if (arg === "--pin" && allowPin) out.pin = takeValue(argv, i++, arg);
     else if (arg.startsWith("-")) unknown(arg);
     else out.keys.push(arg);
   }
@@ -78,15 +78,20 @@ function currentAgent(repo, explicit) {
 }
 
 function commandInit(argv) {
-  const options = parseCommon(argv);
+  const options = parseCommon(argv, { allowPin: true });
+  if (options.pin !== null && options.pin.trim() === "") fail("init --pin needs a path", 2);
   const repo = repoInfo(process.cwd());
-  const result = init(repo, { force: options.force });
+  const result = init(repo, { force: options.force, pin: options.pin });
   for (const entry of result.results) {
     process.stdout.write("installed " + path.relative(repo.top, entry.installed) + "\n");
     if (entry.previous) process.stdout.write("  previous hook kept at " + path.relative(repo.top, entry.previous) + " (chain it yourself)\n");
   }
   if (result.agents.changed) process.stdout.write("updated " + path.relative(repo.top, result.agents.file) + "\n");
   if (result.ignored) process.stdout.write("added .hive/events.jsonl to .gitignore\n");
+  process.stdout.write("wrote .hive/config.json (portable record, hive-consensus " + result.config.version + ")\n");
+  if (result.config.pin) {
+    process.stdout.write("pinned to " + result.config.pin + " (local machine only; re-run hive init on another machine)\n");
+  }
 }
 
 function commandClaim(argv) {
@@ -291,6 +296,7 @@ function commandDoctor() {
   const hooked = fs.existsSync(hook) && fs.readFileSync(hook, "utf8").includes("# hive-consensus");
   const mode = getMode(repo);
   const leases = listLeases(repo);
+  const config = configChecks(repo, { actor: agentId(repo) });
   const rows = [
     ["node", process.version, true],
     ["git", gitVersion, true],
@@ -302,6 +308,11 @@ function commandDoctor() {
   for (const [label, value, pass] of rows) {
     if (!pass) failed = true;
     process.stdout.write((pass ? "ok   " : "FAIL ") + label + ": " + value + "\n");
+  }
+  // The install record is advisory: a stale one still prints a repair command but
+  // does not make doctor fail, because no command resolves binaries through it.
+  for (const check of config) {
+    process.stdout.write((check.level === "ok" ? "ok   " : "warn ") + "config: " + check.message + "\n");
   }
   process.exit(failed ? 1 : 0);
 }

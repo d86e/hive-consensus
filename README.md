@@ -50,8 +50,28 @@ Nothing in git knows that someone else is working. There is no "who is doing wha
 
 ```bash
 npx hive-consensus init        # installs the pre-commit hook, creates .hive/, appends AGENTS.md
-npx hive-consensus doctor      # checks git, the hook, and the current mode
+npx hive-consensus doctor      # checks git, the hook, the mode and the install record
 ```
+
+### The install record
+
+`hive init` writes `.hive/config.json` — a portable record, not coordination state:
+
+```json
+{ "schemaVersion": 2, "hive": "hive-consensus", "version": "1.3.0", "installedAt": "2026-12-04T00:00:00.000Z" }
+```
+
+It stores no node or checkout path, so it is safe to commit: a clone or a global
+install keeps working. Files written by 1.2.0 or earlier (absolute `cli`/`node`
+paths) are migrated in place on the next read and recorded as a `migrate` event;
+`hive init` rewrites the record. If you really want a machine-local path recorded,
+`hive init --pin <path>` is the explicit opt-in — `hive doctor` then reminds you
+that the repository needs a re-init on another machine.
+
+The installed pre-commit hook is portable too: it resolves hive-consensus at commit
+time (repository `node_modules/.bin`, then PATH, then `npx --yes hive-consensus@latest`)
+instead of embedding the installing machine's paths, and skips with a hint rather
+than blocking when nothing can run it.
 
 ## 60-second demo
 

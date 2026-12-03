@@ -4,6 +4,37 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-04
+
+### Changed
+
+- `.hive/config.json` is a portable install record now:
+  `{ "schemaVersion": 2, "hive": "hive-consensus", "version": "<pkg version>", "installedAt": "<ISO>" }`.
+  It no longer stores the checkout path or the node binary, so a config committed to the
+  repository keeps working after a clone, on another node, or with a global install.
+  The record is not an input to binary resolution; commands are still resolved by the
+  caller (environment override, repository node_modules, PATH).
+- The installed pre-commit hook resolves hive-consensus at commit time instead of embedding
+  the installing machine's paths: repository `node_modules/.bin`, then PATH, then
+  `npx --yes hive-consensus@latest hook pre-commit "$@"` (which may download the package).
+  When none of them works it prints a hint and lets the commit through, so a missing
+  coordinator never blocks a human.
+- A config written by 1.2.0 or earlier (`version: 1, installedAt, cli, node`) is migrated in
+  place on the next read, exactly once: `installedAt` is preserved, `version` becomes the
+  package version, the absolute-path fields are dropped, and a `migrate` event is appended
+  to `.hive/events.jsonl`. `hive init` rewrites the record unconditionally.
+- `hive init --pin <path>` is the only way to record an absolute path (field `pin`); a plain
+  re-init drops a stale pin. `hive doctor` warns that a pinned repository is local to one
+  machine and needs a re-init elsewhere.
+
+### Added
+
+- `hive doctor`: a `config` check that warns about a legacy format, a version mismatch, a
+  non-absolute pin, or a pinned path that no longer exists — each with its repair command.
+- Tests: portable config shape, one-shot legacy migration (file and `migrate` event),
+  `--pin` behaviour, doctor warnings for a stale pin, portable hook text (no `/Users/`,
+  `nvm` or `process.execPath`; local → PATH → npx order), and hook fail-open.
+
 ## [1.2.0] - 2026-12-04
 
 ### Added
@@ -72,6 +103,8 @@ All notable changes to this project are documented here. The format follows
 - hive doctor: checks node, git, hook installation, mode and active leases.
 - Local telemetry in .hive/events.jsonl (gitignored).
 
+[1.3.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.3.0
+[1.2.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.2.0
 [1.1.2]: https://github.com/d86e/hive-consensus/releases/tag/v1.1.2
 [1.1.1]: https://github.com/d86e/hive-consensus/releases/tag/v1.1.1
 [1.1.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.1.0

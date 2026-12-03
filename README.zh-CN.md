@@ -50,8 +50,26 @@ git 完全不知道别人在干活：没有"谁在做什么"，没有"我能不�
 
 ```bash
 npx hive-consensus init        # 装 pre-commit 钩子、建 .hive/、往 AGENTS.md 追加说明
-npx hive-consensus doctor      # 检查 git、钩子和当前模式
+npx hive-consensus doctor      # 检查 git、钩子、当前模式和安装记录
 ```
+
+### 安装记录
+
+`hive init` 会写 `.hive/config.json`——一份可移植的记录，不是协调状态：
+
+```json
+{ "schemaVersion": 2, "hive": "hive-consensus", "version": "1.3.0", "installedAt": "2026-12-04T00:00:00.000Z" }
+```
+
+里面不写 node 路径、也不写 checkout 路径，所以可以放心提交：换一次 clone 或用全局
+安装都还能用。1.2.0 及更早写下的文件（含 `cli`/`node` 绝对路径）会在下一次读取时
+原地迁移，并向 events 记一条 `migrate`；`hive init` 会直接重写这份记录。确实想记下
+本机路径时，`hive init --pin <path>` 是唯一的显式入口——之后 `hive doctor` 会提醒：
+换一台机器需要重新 init。
+
+装好的 pre-commit 钩子同样是可移植的：提交时才解析 hive-consensus（仓库内
+`node_modules/.bin` → PATH → `npx --yes hive-consensus@latest`），而不是写入安装
+机器的绝对路径；全都解析不到时只提示、不阻塞提交。
 
 ## 60 秒体验
 
