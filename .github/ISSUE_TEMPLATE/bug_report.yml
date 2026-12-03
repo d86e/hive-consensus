@@ -1,0 +1,38 @@
+name: Bug report
+description: A claim, lease, board or hook did something unexpected
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: hive-consensus version
+      description: Output of hive --version
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: node -v, git --version, OS
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Commands from both agents, in order
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include hive doctor and hive board --json output when relevant
+    validations:
+      required: true

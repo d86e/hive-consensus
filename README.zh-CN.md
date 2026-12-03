@@ -1,0 +1,111 @@
+# hive-consensus
+
+[English](README.md) · **简体中文**
+
+[![CI](https://github.com/d86e/hive-consensus/actions/workflows/ci.yml/badge.svg)](https://github.com/d86e/hive-consensus/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![git](https://img.shields.io/badge/git-%3E%3D2.40-orange.svg)](https://git-scm.com/)
+
+**多个 agent 共用一个 git 仓库时，没有任何机制阻止两个人干同一件事，也没有机制阻止它们悄悄互相覆盖。hive-consensus 给它们一层无服务端的协调状态——租约、看板、收敛模式和共享教训——全部存在 git ref 里。**
+
+没有服务端、没有锁服务、没有数据库。所有状态都是你已有仓库里的 ref 或文件：
+
+```
+refs/hive/v1/lease/<path>      谁能写这个路径，到什么时候
+refs/hive/v1/board/<agent>     每个 agent 现在在干什么
+refs/hive/v1/mode              free，或测试红了之后的 freeze
+.hive/lessons/*.md             一个 agent 学到的东西，留给下一个
+```
+
+因为是 git，一次 git push 就把租约和代码一起带走，谁 fetch 谁看到同一块看板。
+
+> 约 700 行 · 零依赖 · git >= 2.40
+
+**给谁用**：多个 agent（或 agent 加人）共用一个 checkout；不允许多干一遍的蜂群；不想为了协调而搭服务的人。
+
+**不给谁用**：需要强互斥的场景（租约是礼貌，不是锁）；跨机器集群协调（ref 需要 push/fetch 循环）；只有一个 agent 的项目。
+
+---
+
+## 问题
+
+两个 agent 都读了 src/auth.ts，都开始重构，都提交。其中一个静默输了——更糟的是，两人各花十分钟，产出一个没人要的冲突。
+
+git 完全不知道别人在干活：没有"谁在做什么"，没有"我能不能碰这个"，没有"停，测试红了"。
+
+## 它做什么
+
+| 命令 | 效果 |
+| --- | --- |
+| hive claim src/auth.ts --task "重构 auth" | 租下这个路径 5 分钟；被别人持有则退出码 2 |
+| hive board | 谁在做什么、租约还剩多久 |
+| hive renew / hive release | 续期 / 释放 |
+| hive mode freeze --reason "测试红了" | 停止接受新认领，直到流水线恢复 |
+| hive lesson add --scope "src/**" --evidence <sha> "…" | 记一条经验 |
+| hive recall src/auth.ts | 别人对这个路径学到过什么 |
+
+## 安装
+
+```bash
+npx hive-consensus init        # 装 pre-commit 钩子、建 .hive/、往 AGENTS.md 追加说明
+npx hive-consensus doctor      # 检查 git、钩子和当前模式
+```
+
+## 60 秒体验
+
+```bash
+# agent A
+HIVE_AGENT=agent-A hive claim src/auth.ts --task "重构 auth"
+# granted agent-A src/auth.ts for 5m00s
+
+# agent B
+HIVE_AGENT=agent-B hive claim src/auth.ts
+# hive: src/auth.ts — agent-A holds it, 4m58s left (重构 auth)
+# 退出码 2
+
+HIVE_AGENT=agent-B hive board
+# AGENT    STATE    TASK       FILES        AGE
+# agent-A  working  重构 auth  src/auth.ts  2s ago
+```
+
+真正让它"跑得起来"的是：**pre-commit 钩子会拒绝提交你没持有的路径。**
+
+```bash
+HIVE_AGENT=agent-B git commit -am "我也来重构 auth"
+# [hive] src/auth.ts is leased to agent-A (298s left): 重构 auth
+# [hive] commit refused. Wait for expiry, use another path, or set HIVE_DISABLE=1 to override.
+```
+
+强制需要身份：export HIVE_AGENT（或 git config hive.agent）。没有身份时钩子只警告并放行——默认拦住人类是敌意设计。
+
+## claim 怎么实现
+
+租约就是 refs/hive/v1/lease/<path> 里一个 JSON blob，认领是一次 CAS：
+
+1. 读当前租约；
+2. 还活着且属于别人 → 拒绝（退出码 2）；
+3. 否则用 git update-ref <ref> <new> <old> 拿下，old 就是刚读到的值（不存在则为全零）；
+4. 多个路径在同一个 update-ref --stdin 事务里提交，要么全拿，要么全不拿。
+
+过期的租约可以直接抢：**租约是效率工具，不是锁。** 真发生了双写，代码也不会丢——merge-on-commit 会合。
+
+## 协调状态不是代码
+
+租约、看板、模式、事件日志都不碰工作区。它们是 ref 和 .hive/ 下的文件，所以不会产生冲突，也不会让 git status 里冒出"被改的源码"。
+
+## 限制
+
+- **不是互斥原语**：租约会过期，慢 agent 可能活过自己的租约。
+- **默认单机**：ref 会随 git push 走，但没人自动 fetch。
+- **钩子可绕过**（--no-verify、IDE 的 libgit2 提交）：hive doctor 和 hive board 是审计口。
+- **教训只是文本**：没有向量、没有排序，只有 scope 匹配和时效。
+
+## 设计说明
+
+- [SPEC.md](SPEC.md)：ref 布局、blob 结构、CAS 与 TTL 语义、退出码、事件格式。
+- 所有写都走 git update-ref，git 之外没有任何状态。
+- hive 从不读写你的源码文件。
+
+## 许可
+
+MIT

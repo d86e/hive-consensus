@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: node ${{ matrix.node }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: [20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Tool versions
+        run: node -v && git --version
+      - name: Unit tests
+        run: npm test
+      - name: Install into a scratch repository
+        run: |
+          set -euo pipefail
+          repo="$(mktemp -d)"
+          cd "$repo"
+          git init -q .
+          git config user.email ci@example.com
+          git config user.name CI
+          mkdir src && echo auth > src/auth.ts && git add -A && git commit -qm base
+          node "$GITHUB_WORKSPACE/bin/hive.js" init
+          node "$GITHUB_WORKSPACE/bin/hive.js" doctor
+          HIVE_AGENT=ci node "$GITHUB_WORKSPACE/bin/hive.js" claim src/auth.ts --task ci
+          sh -n .git/hooks/pre-commit

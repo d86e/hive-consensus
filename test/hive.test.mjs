@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import test from "node:test";
+import { board, git, hive, makeRepo, write } from "./helpers.mjs";
+
+test("claim grants, second agent is denied with exit 2", () => {
+  const dir = makeRepo();
+  const first = hive(dir, ["claim", "src/auth.ts", "--task", "refactor"], { agent: "agent-A" });
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /granted agent-A/);
+
+  const second = hive(dir, ["claim", "src/auth.ts"], { agent: "agent-B" });
+  assert.equal(second.status, 2);
+  assert.match(second.stderr, /agent-A/);
+
+  const rows = board(dir);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].agent, "agent-A");
+  assert.deepEqual(rows[0].files, ["src/auth.ts"]);
+});
+
+test("claiming two paths is all-or-nothing", () => {
+  const dir = makeRepo();
+  write(dir, "src/db.ts", "db\n");
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-qm", "db"]);
+  assert.equal(hive(dir, ["claim", "src/db.ts"], { agent: "agent-A" }).status, 0);
+
+  const result = hive(dir, ["claim", "src/auth.ts", "src/db.ts"], { agent: "agent-B" });
+  assert.equal(result.status, 2);
+  assert.equal(git(dir, ["for-each-ref", "refs/hive/v1/lease", "--format=%(refname)"]), "refs/hive/v1/lease/src/db.ts");
+});
+
+test("release frees the path", () => {
+  const dir = makeRepo();
+  hive(dir, ["claim", "src/auth.ts"], { agent: "agent-A" });
+  assert.equal(hive(dir, ["release", "src/auth.ts"], { agent: "agent-A" }).status, 0);
+  assert.equal(hive(dir, ["claim", "src/auth.ts"], { agent: "agent-B" }).status, 0);
+});
+
+test("an expired lease can be taken over", async () => {
+  const dir = makeRepo();
+  hive(dir, ["claim", "src/auth.ts", "--ttl", "1s"], { agent: "agent-A" });
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  const result = hive(dir, ["claim", "src/auth.ts"], { agent: "agent-B" });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("pre-commit blocks a non-holder and allows the holder", () => {
+  const dir = makeRepo();
+  hive(dir, ["claim", "src/auth.ts", "--task", "refactor"], { agent: "agent-A" });
+  write(dir, "src/auth.ts", "hacked\n");
+  git(dir, ["add", "-A"]);
+
+  const blocked = spawnSync("git", ["commit", "-qm", "B edit"], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, HIVE_AGENT: "agent-B" },
+  });
+  assert.notEqual(blocked.status, 0);
+  assert.match(blocked.stderr, /leased to agent-A/);
+
+  const allowed = spawnSync("git", ["commit", "-qm", "A edit"], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, HIVE_AGENT: "agent-A" },
+  });
+  assert.equal(allowed.status, 0, allowed.stderr);
+});
+
+test("HIVE_DISABLE bypasses the hook", () => {
+  const dir = makeRepo();
+  hive(dir, ["claim", "src/auth.ts"], { agent: "agent-A" });
+  write(dir, "src/auth.ts", "bypass\n");
+  git(dir, ["add", "-A"]);
+  const result = spawnSync("git", ["commit", "-qm", "bypass"], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, HIVE_AGENT: "agent-B", HIVE_DISABLE: "1" },
+  });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("freeze mode refuses new claims unless forced", () => {
+  const dir = makeRepo();
+  assert.equal(hive(dir, ["mode", "freeze", "--reason", "red tests"]).status, 0);
+  const denied = hive(dir, ["claim", "src/auth.ts"], { agent: "agent-A" });
+  assert.equal(denied.status, 2);
+  assert.match(denied.stderr, /freeze/);
+  assert.equal(hive(dir, ["claim", "src/auth.ts", "--force"], { agent: "agent-A" }).status, 0);
+  assert.equal(hive(dir, ["mode", "free"]).status, 0);
+});
+
+test("lessons are recorded and recalled by scope", () => {
+  const dir = makeRepo();
+  const added = hive(dir, ["lesson", "add", "--scope", "src/**", "--evidence", "abc123", "token is required"]);
+  assert.equal(added.status, 0, added.stderr);
+
+  const hit = hive(dir, ["recall", "src/auth.ts"]);
+  assert.match(hit.stdout, /token is required/);
+
+  const miss = hive(dir, ["recall", "docs/readme.md"]);
+  assert.match(miss.stdout, /Nothing relevant/);
+});
+
+test("doctor reports a healthy install", () => {
+  const dir = makeRepo();
+  const result = hive(dir, ["doctor"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /hook installed: true/);
+});

@@ -1,0 +1,262 @@
+import fs from "node:fs";
+import path from "node:path";
+import { git, out } from "./git.js";
+import { repoInfo } from "./repo.js";
+import { init } from "./init.js";
+import { agentId, list as boardList, publish, render as renderBoard, unpublish } from "./board.js";
+import { claim, describeDenied, formatDuration, isExpired, listLeases, parseTtl, release, remainingMs, renew } from "./lease.js";
+import { getMode, setMode } from "./mode.js";
+import { add as addLesson, list as listLessons, recall } from "./lessons.js";
+import { append } from "./events.js";
+import { preCommit } from "./hooks.js";
+
+const VERSION = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+
+const USAGE = [
+  "hive-consensus " + VERSION,
+  "",
+  "USAGE",
+  "  hive init [--force]                       install the pre-commit hook and .hive/",
+  "  hive claim <path...> [--task T] [--ttl 5m]  claim paths (exit 2 when held)",
+  "  hive renew [<path...>] [--ttl 5m]          extend your leases",
+  "  hive release [<path...>]                   drop your leases",
+  "  hive board [--json] [--all]                who is doing what",
+  "  hive mode [free|freeze] [--reason R]       read or set the work mode",
+  "  hive lesson add --scope G [--evidence E] <text>",
+  "  hive lesson list [--json]",
+  "  hive recall <path|query> [--limit N]       lessons that apply",
+  "  hive doctor                               check git, hooks and mode",
+  "",
+  "ENVIRONMENT",
+  "  HIVE_AGENT=name        identity used for leases and the board",
+  "  HIVE_DISABLE=1         skip the pre-commit lease check once",
+].join("\n");
+
+function fail(message, code = 1) {
+  process.stderr.write("hive: " + message + "\n");
+  process.exit(code);
+}
+
+function takeValue(argv, index, flag) {
+  const value = argv[index + 1];
+  if (value === undefined) fail(flag + " needs a value", 2);
+  return value;
+}
+
+function unknown(flag) {
+  fail("unknown option: " + flag, 2);
+}
+
+function parseCommon(argv, { allowTtl = false } = {}) {
+  const out = { keys: [], agent: null, task: null, ttl: null, json: false, all: false, force: false, reason: null };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--agent") out.agent = takeValue(argv, i++, arg);
+    else if (arg === "--task") out.task = takeValue(argv, i++, arg);
+    else if (arg === "--json") out.json = true;
+    else if (arg === "--all") out.all = true;
+    else if (arg === "--force") out.force = true;
+    else if (arg === "--reason") out.reason = takeValue(argv, i++, arg);
+    else if (arg === "--ttl" && allowTtl) out.ttl = takeValue(argv, i++, arg);
+    else if (arg.startsWith("-")) unknown(arg);
+    else out.keys.push(arg);
+  }
+  return out;
+}
+
+function currentAgent(repo, explicit) {
+  if (explicit) process.env.HIVE_AGENT = explicit;
+  return agentId(repo);
+}
+
+function commandInit(argv) {
+  const options = parseCommon(argv);
+  const repo = repoInfo(process.cwd());
+  const result = init(repo, { force: options.force });
+  for (const entry of result.results) {
+    process.stdout.write("installed " + path.relative(repo.top, entry.installed) + "\n");
+    if (entry.previous) process.stdout.write("  previous hook kept at " + path.relative(repo.top, entry.previous) + " (chain it yourself)\n");
+  }
+  if (result.agents.changed) process.stdout.write("updated " + path.relative(repo.top, result.agents.file) + "\n");
+  if (result.ignored) process.stdout.write("added .hive/events.jsonl to .gitignore\n");
+}
+
+function commandClaim(argv) {
+  const options = parseCommon(argv, { allowTtl: true });
+  if (options.keys.length === 0) fail("claim needs at least one path", 2);
+  const repo = repoInfo(process.cwd());
+  const agent = currentAgent(repo, options.agent);
+  const mode = getMode(repo);
+  if (mode.mode === "freeze" && !options.force) {
+    fail("mode is freeze" + (mode.reason ? ": " + mode.reason : "") + " (use --force to override)", 2);
+  }
+
+  const ttlMs = parseTtl(options.ttl);
+  const result = claim(repo, { keys: options.keys, agent, task: options.task, ttlMs });
+
+  if (!result.granted) {
+    for (const entry of result.denied) {
+      const detail = entry.lease ? describeDenied(entry.lease) : "unavailable";
+      process.stderr.write("hive: " + entry.key + " — " + detail + "\n");
+    }
+    append(repo, { actor: agent, kind: "claim_failed", keys: options.keys });
+    process.exit(2);
+  }
+
+  publish(repo, { agent, task: options.task || "", state: "working", files: options.keys });
+  append(repo, { actor: agent, kind: "claim", keys: options.keys, ttlMs });
+  if (options.json) process.stdout.write(JSON.stringify({ granted: true, agent, keys: options.keys, ttl: formatDuration(ttlMs) }, null, 2) + "\n");
+  else process.stdout.write("granted " + agent + " " + options.keys.join(", ") + " for " + formatDuration(ttlMs) + "\n");
+}
+
+function ownKeys(repo, agent, keys) {
+  if (keys.length > 0) return keys;
+  return listLeases(repo).filter((entry) => entry.value.agent === agent).map((entry) => entry.key);
+}
+
+function commandRenew(argv) {
+  const options = parseCommon(argv, { allowTtl: true });
+  const repo = repoInfo(process.cwd());
+  const agent = currentAgent(repo, options.agent);
+  const keys = ownKeys(repo, agent, options.keys);
+  if (keys.length === 0) fail("nothing to renew", 2);
+  const result = renew(repo, { keys, agent, ttlMs: parseTtl(options.ttl) });
+  if (!result.renewed) {
+    for (const entry of result.missing) process.stderr.write("hive: not yours or expired: " + entry.key + "\n");
+    process.exit(2);
+  }
+  publish(repo, { agent, task: options.task || "", state: "working", files: keys });
+  append(repo, { actor: agent, kind: "renew", keys });
+  process.stdout.write("renewed " + keys.join(", ") + "\n");
+}
+
+function commandRelease(argv) {
+  const options = parseCommon(argv);
+  const repo = repoInfo(process.cwd());
+  const agent = currentAgent(repo, options.agent);
+  const keys = ownKeys(repo, agent, options.keys);
+  const result = release(repo, { keys, agent });
+  if (result.released.length > 0) {
+    process.stdout.write("released " + result.released.join(", ") + "\n");
+    append(repo, { actor: agent, kind: "release", keys: result.released });
+  } else {
+    process.stdout.write("nothing to release\n");
+  }
+  const stillMine = listLeases(repo).filter((entry) => entry.value.agent === agent);
+  if (stillMine.length === 0) unpublish(repo, agent);
+  else publish(repo, { agent, task: options.task || "", state: "working", files: stillMine.map((entry) => entry.key) });
+  for (const entry of result.notMine) process.stderr.write("hive: held by " + entry.lease.agent + ": " + entry.key + "\n");
+}
+
+function commandBoard(argv) {
+  const options = parseCommon(argv);
+  const repo = repoInfo(process.cwd());
+  const rows = boardList(repo).filter((row) => options.all || !row.offline);
+  if (options.json) process.stdout.write(JSON.stringify(rows, null, 2) + "\n");
+  else process.stdout.write(renderBoard(rows) + "\n");
+}
+
+function commandMode(argv) {
+  const options = parseCommon(argv);
+  const repo = repoInfo(process.cwd());
+  if (options.keys.length === 0) {
+    const mode = getMode(repo);
+    process.stdout.write(mode.mode + (mode.reason ? " (" + mode.reason + ", since " + mode.since + ")" : "") + "\n");
+    return;
+  }
+  const mode = setMode(repo, options.keys[0], options.reason);
+  append(repo, { actor: agentId(repo), kind: "mode", mode: mode.mode, reason: mode.reason });
+  process.stdout.write("mode: " + mode.mode + "\n");
+}
+
+function commandLesson(argv) {
+  const sub = argv[0];
+  const repo = repoInfo(process.cwd());
+  if (sub === "list") {
+    const options = parseCommon(argv.slice(1));
+    const items = listLessons(repo);
+    if (options.json) process.stdout.write(JSON.stringify(items, null, 2) + "\n");
+    else if (items.length === 0) process.stdout.write("No lessons recorded.\n");
+    else for (const item of items) process.stdout.write(item.status + "  " + item.scope + "  " + item.text.split("\n")[0] + "\n");
+    return;
+  }
+  if (sub !== "add") fail("lesson needs add or list", 2);
+
+  let scope = "*";
+  let evidence = "";
+  let status = "hypothesis";
+  const words = [];
+  const rest = argv.slice(1);
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === "--scope") scope = takeValue(rest, i++, arg);
+    else if (arg === "--evidence") evidence = takeValue(rest, i++, arg);
+    else if (arg === "--status") status = takeValue(rest, i++, arg);
+    else if (arg.startsWith("-")) unknown(arg);
+    else words.push(arg);
+  }
+  const text = words.join(" ");
+  if (!text) fail("lesson text is required", 2);
+  const result = addLesson(repo, { scope, evidence, status, text });
+  append(repo, { actor: agentId(repo), kind: "lesson", id: result.id, scope });
+  process.stdout.write("lesson " + result.id + "\n");
+}
+
+function commandRecall(argv) {
+  const options = parseCommon(argv);
+  if (options.keys.length === 0) fail("recall needs a path or query", 2);
+  const repo = repoInfo(process.cwd());
+  const items = recall(repo, options.keys.join(" "), { limit: 5 });
+  if (options.json) process.stdout.write(JSON.stringify(items, null, 2) + "\n");
+  else if (items.length === 0) process.stdout.write("Nothing relevant.\n");
+  else for (const item of items) process.stdout.write("[" + item.status + "] " + item.text.slice(0, 200) + "\n");
+}
+
+function commandDoctor() {
+  const repo = repoInfo(process.cwd());
+  const gitVersion = out(["--version"]);
+  const hook = path.join(repo.gitDir, "hooks", "pre-commit");
+  const hooked = fs.existsSync(hook) && fs.readFileSync(hook, "utf8").includes("# hive-consensus");
+  const mode = getMode(repo);
+  const leases = listLeases(repo);
+  const rows = [
+    ["node", process.version, true],
+    ["git", gitVersion, true],
+    ["hook installed", String(hooked), hooked],
+    ["mode", mode.mode, true],
+    ["active leases", String(leases.filter((entry) => !isExpired(entry.value)).length), true],
+  ];
+  let failed = false;
+  for (const [label, value, pass] of rows) {
+    if (!pass) failed = true;
+    process.stdout.write((pass ? "ok   " : "FAIL ") + label + ": " + value + "\n");
+  }
+  process.exit(failed ? 1 : 0);
+}
+
+function commandHook(argv) {
+  if (argv[0] === "pre-commit") process.exit(preCommit(repoInfo(process.cwd())));
+  fail("unknown hook: " + argv[0], 2);
+}
+
+export function run(argv) {
+  const command = argv[0];
+  const rest = argv.slice(1);
+  try {
+    if (command === undefined || command === "-h" || command === "--help" || command === "help") return process.stdout.write(USAGE + "\n");
+    if (command === "-V" || command === "--version" || command === "version") return process.stdout.write(VERSION + "\n");
+    if (command === "init") return commandInit(rest);
+    if (command === "claim") return commandClaim(rest);
+    if (command === "renew") return commandRenew(rest);
+    if (command === "release") return commandRelease(rest);
+    if (command === "board") return commandBoard(rest);
+    if (command === "mode") return commandMode(rest);
+    if (command === "lesson") return commandLesson(rest);
+    if (command === "recall") return commandRecall(rest);
+    if (command === "doctor") return commandDoctor();
+    if (command === "hook") return commandHook(rest);
+    fail("unknown command: " + command, 2);
+  } catch (error) {
+    fail(error && error.message ? error.message : String(error));
+  }
+}

@@ -1,0 +1,7 @@
+test/
+.github/
+scripts/
+.editorconfig
+CODE_OF_CONDUCT.md
+CONTRIBUTING.md
+.gitignore

@@ -1,0 +1,46 @@
+{
+  "name": "hive-consensus",
+  "version": "1.0.0",
+  "description": "Serverless coordination for agents sharing one git repository: leases, presence board, freeze mode and shared lessons, all as git refs.",
+  "type": "module",
+  "bin": {
+    "hive": "bin/hive.js",
+    "hive-consensus": "bin/hive.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "SPEC.md",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "lint": "node scripts/lint.mjs"
+  },
+  "keywords": [
+    "git",
+    "agents",
+    "coordination",
+    "lease",
+    "multi-agent",
+    "ai-agents",
+    "git-refs",
+    "consensus"
+  ],
+  "license": "MIT",
+  "author": "Tommy <thf85@qq.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/d86e/hive-consensus.git"
+  },
+  "bugs": {
+    "url": "https://github.com/d86e/hive-consensus/issues"
+  },
+  "homepage": "https://github.com/d86e/hive-consensus#readme"
+}

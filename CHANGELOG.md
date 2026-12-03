@@ -1,0 +1,22 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-12-03
+
+### Added
+
+- claim / renew / release over refs/hive/v1/lease/<path>, with compare-and-swap
+  and all-or-nothing multi-path claims.
+- Presence board: refs/hive/v1/board/<agent>, hive board (text and --json).
+- freeze mode: refs/hive/v1/mode, refuses new claims until the pipeline recovers.
+- Shared lessons: .hive/lessons/*.md with scope, evidence and status; hive recall.
+- pre-commit hook that refuses commits to paths leased to another agent.
+- hive init: installs the hook, creates .hive/, appends the coordination section
+  to AGENTS.md or CLAUDE.md.
+- hive doctor: checks node, git, hook installation, mode and active leases.
+- Local telemetry in .hive/events.jsonl (gitignored).
+
+[1.0.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.0.0

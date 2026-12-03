@@ -1,0 +1,111 @@
+# hive-consensus
+
+**English** · [简体中文](README.zh-CN.md)
+
+[![CI](https://github.com/d86e/hive-consensus/actions/workflows/ci.yml/badge.svg)](https://github.com/d86e/hive-consensus/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![git](https://img.shields.io/badge/git-%3E%3D2.40-orange.svg)](https://git-scm.com/)
+
+**When several agents work in one git repository, nothing stops two of them from doing the same job, or from quietly undoing each other. hive-consensus gives them a shared, serverless coordination layer — leases, a presence board, a freeze mode and shared lessons — stored entirely in git refs.**
+
+No server. No lock service. No database. Every piece of state is a ref or a file in the repository you already have:
+
+```
+refs/hive/v1/lease/<path>      who may write this path, until when
+refs/hive/v1/board/<agent>     what each agent is doing right now
+refs/hive/v1/mode              free, or freeze while tests are red
+.hive/lessons/*.md             what one agent learned, for the next one
+```
+
+Because it is git, a git push carries the leases with the code, and any agent that fetches sees the same board.
+
+> ~700 lines, zero dependencies, git >= 2.40
+
+**Built for**: several agents (or agents and humans) sharing one checkout; swarms that must not duplicate work; teams that want coordination without standing up infrastructure.
+
+**Not built for**: strong mutual exclusion (a lease is a courtesy, not a lock); cross-machine fleet coordination (refs need a push/fetch loop); projects with a single agent.
+
+---
+
+## The problem
+
+Two agents read src/auth.ts, both start refactoring it, both commit. One of them loses, silently — or worse, they spend ten minutes each and produce a conflict nobody asked for.
+
+Nothing in git knows that someone else is working. There is no "who is doing what", no "may I touch this", no "stop, tests are red".
+
+## What it does
+
+| Command | Effect |
+| --- | --- |
+| hive claim src/auth.ts --task "refactor auth" | lease the path for 5 minutes; exit 2 if someone else holds it |
+| hive board | who is working on what, and how long their lease has left |
+| hive renew / hive release | extend or drop leases |
+| hive mode freeze --reason "tests red" | stop new claims until the pipeline recovers |
+| hive lesson add --scope "src/**" --evidence <sha> "..." | record something learned |
+| hive recall src/auth.ts | what earlier agents learned about this path |
+
+## Install
+
+```bash
+npx hive-consensus init        # installs the pre-commit hook, creates .hive/, appends AGENTS.md
+npx hive-consensus doctor      # checks git, the hook, and the current mode
+```
+
+## 60-second demo
+
+```bash
+# agent A
+HIVE_AGENT=agent-A hive claim src/auth.ts --task "refactor auth"
+# granted agent-A src/auth.ts for 5m00s
+
+# agent B
+HIVE_AGENT=agent-B hive claim src/auth.ts
+# hive: src/auth.ts — agent-A holds it, 4m58s left (refactor auth)
+# exit 2
+
+HIVE_AGENT=agent-B hive board
+# AGENT    STATE    TASK           FILES        AGE
+# agent-A  working  refactor auth  src/auth.ts  2s ago
+```
+
+And the part that makes it stick: **the pre-commit hook refuses commits to a path you do not hold.**
+
+```bash
+HIVE_AGENT=agent-B git commit -am "also refactor auth"
+# [hive] src/auth.ts is leased to agent-A (298s left): refactor auth
+# [hive] commit refused. Wait for expiry, use another path, or set HIVE_DISABLE=1 to override.
+```
+
+Enforcement needs an identity: export HIVE_AGENT (or run git config hive.agent). With no identity the hook warns and allows the commit — blocking a human by default would be hostile.
+
+## How claim works
+
+A lease is a JSON blob in refs/hive/v1/lease/<path>. Claiming is a compare-and-swap:
+
+1. read the current lease;
+2. if it is live and owned by someone else, refuse (exit 2);
+3. otherwise take the ref with git update-ref <ref> <new> <old>, where old is what you just read (all zeros when the ref does not exist);
+4. several paths are claimed in one update-ref --stdin transaction, so it is all-or-nothing.
+
+An expired lease is taken over freely: **the lease is an efficiency device, not a lock.** If two agents do write anyway, the code is not lost — merge-on-commit merges it.
+
+## Coordination state is not code
+
+Leases, board entries, the mode and the events log never touch your working tree. They are refs and files under .hive/, so they do not create conflicts and do not appear in git status as modified sources.
+
+## Limits
+
+- **Not a mutual-exclusion primitive.** Leases expire; a slow agent can outlive its lease.
+- **Single machine by default.** Refs travel with git push, but nothing fetches automatically.
+- **The hook is bypassable** (--no-verify, IDE commits via libgit2). hive doctor and hive board are the audit trail.
+- **Lessons are text.** No embeddings, no ranking beyond scope match and recency.
+
+## Design notes
+
+- [SPEC.md](SPEC.md) — ref layout, blob schema, CAS and TTL semantics, exit codes, event schema.
+- Every write goes through git update-ref; there is no state outside git.
+- hive never reads or writes your source files.
+
+## License
+
+MIT
