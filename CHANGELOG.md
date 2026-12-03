@@ -76,6 +76,10 @@ Consensus hardening: fixes the 7 BLOCKERs and the M1 MAJOR from
   A chained reference-transaction hook is tested too (stdin replay), as is
   `hive claim`/`release` with an unresolvable hook CLI.
   27 new tests (51 total).
+### Published
+
+- npm: `hive-consensus@1.4.0` on 2026-12-04.
+
 ## [1.3.0] - 2026-12-04
 
 ### Changed
