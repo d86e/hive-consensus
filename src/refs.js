@@ -36,13 +36,24 @@ export function keyFromRef(kind, ref) {
   return ref.slice(prefix.length, -(KEY_LEAF.length + 1));
 }
 
+/**
+ * One consistent observation of a ref: the sha it had and the JSON blob that sha
+ * points at. Callers that need compare-and-swap MUST reuse `sha` as the old value
+ * instead of reading the ref a second time (a second read can observe a newer
+ * writer and turn a CAS into a blind overwrite).
+ */
+export function readRefEntry(repo, ref) {
+  const rev = git(["rev-parse", "--verify", "--quiet", ref], { cwd: repo.top, allowFail: true });
+  if (rev.status !== 0) return { exists: false, sha: null, value: null };
+  const sha = rev.stdout.trim();
+  const blob = git(["cat-file", "blob", sha], { cwd: repo.top, allowFail: true });
+  if (blob.status !== 0) return { exists: true, sha, value: null };
+  try { return { exists: true, sha, value: JSON.parse(blob.stdout) }; } catch { return { exists: true, sha, value: null }; }
+}
+
 /** Read the JSON blob a ref points at, or null. */
 export function readRef(repo, ref) {
-  const rev = git(["rev-parse", "--verify", "--quiet", ref], { cwd: repo.top, allowFail: true });
-  if (rev.status !== 0) return null;
-  const blob = git(["cat-file", "blob", rev.stdout.trim()], { cwd: repo.top, allowFail: true });
-  if (blob.status !== 0) return null;
-  try { return JSON.parse(blob.stdout); } catch { return null; }
+  return readRefEntry(repo, ref).value;
 }
 
 export function readRefSha(repo, ref) {
@@ -73,7 +84,11 @@ export function writeRef(repo, ref, value, old = undefined) {
   return { ok: result.status === 0, blob, stderr: (result.stderr || "").trim() };
 }
 
-/** Delete a ref, compare-and-swap on `old` when given. */
+/**
+ * Delete a ref. With `old` this is a compare-and-swap delete: git refuses the
+ * deletion when the ref no longer points at that sha, so a stale holder can never
+ * delete a lease someone else has just taken over.
+ */
 export function deleteRef(repo, ref, old = null) {
   const args = ["update-ref", "-d", ref];
   if (old) args.push(old);

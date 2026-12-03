@@ -1,5 +1,4 @@
-import { out } from "./git.js";
-import { deleteRef, listRefs, readRef, refName, toRefKey, writeRefs } from "./refs.js";
+import { deleteRef, listRefs, readRefEntry, refName, toRefKey, writeRefs } from "./refs.js";
 
 export const DEFAULT_TTL_MS = 5 * 60 * 1000;
 
@@ -49,6 +48,12 @@ export function describeDenied(lease, now = Date.now()) {
 
 /**
  * Claim every key or none of them. Expired leases are taken over freely.
+ *
+ * Each attempt reads a ref exactly once and reuses that observation's sha as the
+ * CAS old value; there is no second read between the decision and the write, so a
+ * lease reclaimed by another process in that window makes the transaction fail
+ * instead of being silently overwritten.
+ *
  * Returns { granted, denied, retries }.
  */
 export function claim(repo, { keys, agent, task, intent, ttlMs = DEFAULT_TTL_MS }) {
@@ -60,14 +65,15 @@ export function claim(repo, { keys, agent, task, intent, ttlMs = DEFAULT_TTL_MS 
     for (const rawKey of keys) {
       const key = toRefKey(rawKey);
       const ref = refName("lease", key);
-      const current = readRef(repo, ref);
+      const entry = readRefEntry(repo, ref);
+      const current = entry.value;
       if (current && !isExpired(current, now) && current.agent !== agent) {
         denied.push({ key, lease: current });
         continue;
       }
       updates.push({
         ref,
-        old: current ? refSha(repo, ref) : null,
+        old: entry.exists ? entry.sha : null,
         value: {
           v: 1,
           agent,
@@ -87,11 +93,11 @@ export function claim(repo, { keys, agent, task, intent, ttlMs = DEFAULT_TTL_MS 
   return { granted: false, denied: [{ key: "*", lease: null }], retries: 5 };
 }
 
-function refSha(repo, ref) {
-  return out(["rev-parse", "--verify", ref], { cwd: repo.top });
-}
-
-/** Extend leases the agent already owns. */
+/**
+ * Extend leases the agent already owns. Writes are compare-and-swap against the sha
+ * read before the decision: if another process reclaimed or released the lease in
+ * between, nothing is overwritten and the caller gets a conflict instead.
+ */
 export function renew(repo, { keys, agent, ttlMs = DEFAULT_TTL_MS }) {
   const now = Date.now();
   const updates = [];
@@ -99,29 +105,37 @@ export function renew(repo, { keys, agent, ttlMs = DEFAULT_TTL_MS }) {
   for (const rawKey of keys) {
     const key = toRefKey(rawKey);
     const ref = refName("lease", key);
-    const current = readRef(repo, ref);
+    const entry = readRefEntry(repo, ref);
+    const current = entry.value;
     if (!current || current.agent !== agent || isExpired(current, now)) {
       missing.push({ key, lease: current });
       continue;
     }
-    updates.push({ ref, value: { ...current, expiresAt: new Date(now + ttlMs).toISOString() } });
+    updates.push({ ref, old: entry.sha, value: { ...current, expiresAt: new Date(now + ttlMs).toISOString() } });
   }
-  if (missing.length > 0) return { renewed: false, missing };
-  return { renewed: writeRefs(repo, updates).ok, missing: [] };
+  if (missing.length > 0) return { renewed: false, missing, conflict: false };
+  const result = writeRefs(repo, updates);
+  return { renewed: result.ok, missing: [], conflict: !result.ok, stderr: result.stderr };
 }
 
-/** Drop leases the agent owns. */
+/**
+ * Drop leases the agent owns. The deletion is a compare-and-swap on the sha that
+ * proved ownership, so a lease reclaimed by another agent between the read and the
+ * delete is left alone and reported as notMine.
+ */
 export function release(repo, { keys, agent }) {
   const released = [];
   const notMine = [];
   for (const rawKey of keys) {
     const key = toRefKey(rawKey);
     const ref = refName("lease", key);
-    const current = readRef(repo, ref);
-    if (!current) continue;
-    if (current.agent !== agent) { notMine.push({ key, lease: current }); continue; }
-    deleteRef(repo, ref);
-    released.push(key);
+    const entry = readRefEntry(repo, ref);
+    if (!entry.exists) continue;
+    const current = entry.value;
+    if (!current || current.agent !== agent) { notMine.push({ key, lease: current }); continue; }
+    if (deleteRef(repo, ref, entry.sha)) { released.push(key); continue; }
+    const after = readRefEntry(repo, ref);
+    notMine.push({ key, lease: after.value, changed: true });
   }
   return { released, notMine };
 }

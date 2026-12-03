@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -25,8 +25,23 @@ export function hive(cwd, args, { agent, env } = {}) {
   return { status: result.status, stdout: result.stdout || "", stderr: result.stderr || "" };
 }
 
+/** Same as hive(), but non-blocking, so one test can run several processes at once. */
+export function hiveAsync(cwd, args, { agent, env } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI, ...args], {
+      cwd,
+      env: { ...process.env, ...(agent ? { HIVE_AGENT: agent } : {}), ...(env || {}) },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
 /**
- * A repository-local install so the installed pre-commit hook resolves hive
+ * A repository-local install so the installed git hooks resolve hive
  * without the network, exactly as it would from node_modules in a real checkout.
  */
 export function installLocalHive(dir) {
@@ -67,3 +82,69 @@ export function write(dir, file, content) {
 export function board(dir) {
   return JSON.parse(hive(dir, ["board", "--json"]).stdout);
 }
+
+export const LEASE_NS = "refs/hive/v1/lease";
+
+/** The lease blob for one key, or null. */
+export function readLease(dir, key) {
+  const ref = LEASE_NS + "/" + key + "/__key__";
+  const result = spawnSync("git", ["cat-file", "blob", ref], { cwd: dir, encoding: "utf8" });
+  if (result.status !== 0) return null;
+  return JSON.parse(result.stdout);
+}
+
+/** Write a lease blob directly, bypassing hive (used to plant expired leases). */
+export function putLease(dir, key, lease) {
+  const ref = LEASE_NS + "/" + key + "/__key__";
+  const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], {
+    cwd: dir,
+    encoding: "utf8",
+    input: JSON.stringify(lease),
+  }).stdout.trim();
+  git(dir, ["update-ref", ref, blob]);
+  return blob;
+}
+
+export function leaseKeys(dir) {
+  const raw = spawnSync("git", ["for-each-ref", LEASE_NS, "--format=%(refname)"], { cwd: dir, encoding: "utf8" });
+  return (raw.stdout || "")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((ref) => ref.slice((LEASE_NS + "/").length, -"/__key__".length));
+}
+
+/**
+ * A git wrapper on PATH that pauses one call long enough to interleave another
+ * process. `match` is "delete" (update-ref -d) or "stdin" (update-ref --stdin).
+ */
+export function gitWrapper(match, delayMs = 800) {
+  const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hive-gitwrap-"));
+  const guard = match === "delete"
+    ? '[ "$1" = "update-ref" ] && [ "$2" = "-d" ]'
+    : '[ "$1" = "update-ref" ] && [ "$2" = "--stdin" ]';
+  const parked = path.join(dir, "parked");
+  const script = [
+    "#!/bin/sh",
+    guard + " && { : > " + JSON.stringify(parked) + "; sleep " + delayMs / 1000 + "; }",
+    'exec "' + realGit + '" "$@"',
+    "",
+  ].join("\n");
+  const file = path.join(dir, "git");
+  fs.writeFileSync(file, script);
+  fs.chmodSync(file, 0o755);
+  return dir;
+}
+
+/** Wait until a gitWrapper has parked its delayed call. */
+export async function waitForParked(wrapperDir, timeoutMs = 8000) {
+  const parked = path.join(wrapperDir, "parked");
+  const started = Date.now();
+  while (!fs.existsSync(parked)) {
+    if (Date.now() - started > timeoutMs) throw new Error("git wrapper never parked");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

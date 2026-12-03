@@ -170,6 +170,7 @@ function commandRenew(argv) {
   const result = renew(repo, { keys, agent, ttlMs: parseTtl(options.ttl) });
   if (!result.renewed) {
     for (const entry of result.missing) process.stderr.write("hive: not yours or expired: " + entry.key + "\n");
+    if (result.conflict) process.stderr.write("hive: lease changed while renewing; retry\n");
     process.exit(2);
   }
   publish(repo, { agent, task: options.task || "", state: "working", files: keys });
@@ -192,7 +193,10 @@ function commandRelease(argv) {
   const stillMine = listLeases(repo).filter((entry) => entry.value.agent === agent);
   if (stillMine.length === 0) unpublish(repo, agent);
   else publish(repo, { agent, task: options.task || "", state: "working", files: stillMine.map((entry) => entry.key) });
-  for (const entry of result.notMine) process.stderr.write("hive: held by " + entry.lease.agent + ": " + entry.key + "\n");
+  for (const entry of result.notMine) {
+    const holder = entry.lease && entry.lease.agent ? entry.lease.agent : "another process";
+    process.stderr.write("hive: held by " + holder + ": " + entry.key + (entry.changed ? " (changed while releasing)" : "") + "\n");
+  }
 }
 
 function commandBoard(argv) {
