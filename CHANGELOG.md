@@ -115,6 +115,7 @@ concurrent edits are reconciled by merge-on-commit when the commit is created.
   not recurse), the lease gate still running inside a wrapper, repair of the 1.4.0
   loop repro, legacy backup cleanup, flattening a deep foreign chain, a preserved
   chained previous hook, and repeated-init idempotency. 7 new tests (58 total).
+
 ## [1.4.0] - 2026-12-04
 
 Consensus hardening: fixes the 7 BLOCKERs and the M1 MAJOR from
@@ -187,6 +188,7 @@ Consensus hardening: fixes the 7 BLOCKERs and the M1 MAJOR from
   A chained reference-transaction hook is tested too (stdin replay), as is
   `hive claim`/`release` with an unresolvable hook CLI.
   27 new tests (51 total).
+
 ### Published
 
 - npm: `hive-consensus@1.4.0` on 2026-12-04.
@@ -290,6 +292,7 @@ Consensus hardening: fixes the 7 BLOCKERs and the M1 MAJOR from
 - hive doctor: checks node, git, hook installation, mode and active leases.
 - Local telemetry in .hive/events.jsonl (gitignored).
 
+[1.5.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.5.0
 [1.4.1]: https://github.com/d86e/hive-consensus/releases/tag/v1.4.1
 [1.4.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.4.0
 [1.3.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.3.0

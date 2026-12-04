@@ -19,10 +19,13 @@ refs/hive/v1/mode              free, or freeze while tests are red (advisory)
 .hive/lessons/*.md             what one agent learned, for the next one
 ```
 
+The `lease/` segment is a historical ref name: it holds an announcement, never an
+exclusive claim.
+
 Because it is git, a push carries the announcements with the code, and any agent that
 fetches sees the same board and the same memory.
 
-> ~1.6k lines of source, zero dependencies, git >= 2.40
+> ~1.9k lines of source, zero dependencies, git >= 2.40
 
 **Built for**: several agents (or agents and humans) sharing one checkout; swarms that
 should see each other's work without serializing; teams that want coordination without
@@ -148,7 +151,7 @@ The board tells agents what is happening *now*; the memory tells them what happe
 **write when you finish, read when you start.**
 
 ```bash
-# when you finish a card / a session, record what you learned
+# when you finish a task / a session, record what you learned
 hive lesson add --scope "src/auth/**" --evidence 4a1f2c \
   "Tokens are read once in the middleware; the handler never sees them."
 hive lesson add --scope "**/*.test.ts" "Focused test first: npm test -- --grep <name>."
@@ -183,7 +186,8 @@ its instance), the task, and an expiry. Announcing is a compare-and-swap write:
 renew and release are compare-and-swaps too: renew rewrites `expiresAt` against the sha
 it read, and release deletes with `git update-ref -d <ref> <old-sha>`. A stale process
 therefore cannot clear or extend an announcement another agent has just replaced. An
-announcement simply disappears when it expires or is released; nothing waits for it.
+expired announcement is ignored and is replaced the next time the key is announced; a
+released one is deleted. Nothing waits for it.
 
 Keys are encoded into the ref path with a fixed leaf component: an announcement for
 src/auth.ts lives at refs/hive/v1/lease/src/auth.ts/__key__. The leaf is what keeps a
@@ -205,7 +209,7 @@ else
 fi
 ~~~
 
-Freeze is an advisory dispatch policy: the supervisor stops starting new cards, but it
+Freeze is an advisory dispatch policy: the supervisor stops starting new tasks, but it
 never stops anyone from writing files. Clear it once the tree is green again:
 
 ~~~bash
@@ -219,8 +223,8 @@ The two tools divide the job: hive-consensus **announces**, merge-on-commit
 
 1. `pre-commit` (hive): announce the staged paths on the board; never blocks.
 2. `pre-commit` (merge-on-commit, chained): three-way merge stale content into the
-   commit; a real conflict stops the commit with conflict markers so the agent can
-   resolve it.
+   commit; a real conflict is committed with its markers, and the agent resolves it in a
+   follow-up commit.
 
 `hive init` installs its hook and chains the hook it replaced (hive -> previous);
 merge-on-commit installs itself as the hook and chains the hook it replaced. The

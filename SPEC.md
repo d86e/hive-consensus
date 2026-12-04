@@ -78,8 +78,9 @@ Mode:
 { "v": 1, "mode": "free", "reason": "", "since": "2026-12-03T15:00:00.000Z" }
 ```
 
-state is one of working, idle, blocked. mode is one of free, freeze. Timestamps are UTC
-ISO-8601 with milliseconds.
+state is written as `working` by every command that publishes presence; the board renders a
+row as `offline` when `updatedAt` is more than 15 minutes old (`hive board --all` includes
+those rows). mode is one of free, freeze. Timestamps are UTC ISO-8601 with milliseconds.
 
 ## 4. Announce
 
@@ -89,7 +90,7 @@ Announcing never fails and never excludes anyone. For a set of keys, a call:
 2. computes `overlaps`: every live announcement whose key is the same path or a
    directory ancestor/descendant of a requested key (see "Coverage") and that is not
    the caller's own work — an announcement by the same agent for the same task is
-   skipped even when the instance differs (a retry, or hive-tasks announcing a card's
+   skipped even when the instance differs (a retry, or hive-tasks announcing a task's
    paths before the guard); a different task by the same agent is still reported;
 3. writes one new announcement per requested key in a single
    `git update-ref --stdin` transaction, using the sha read in step 1 as the
@@ -143,9 +144,9 @@ agent and task are excluded from the list, so a retry never reports itself.
 | --- | --- | --- | --- | --- | --- |
 | absent | no ref | writes the announcement | fail (exit 2) | no-op | announces the commit |
 | live, same identity | not expired, same (agent, instance) | replaces, refreshes expiry | rewrites expiresAt | CAS delete | announces the commit |
-| live, other identity | not expired, other (agent, instance) | replaces it, reports an overlap | fail (exit 2) | refused, reports the announcer | announces the commit + overlap hint |
+| live, other identity | not expired, other (agent, instance) | replaces it, reports an overlap | fail (exit 2) | not deleted, reports the announcer (exit 0) | announces the commit + overlap hint |
 | expired | expiresAt <= now | replaces it, no overlap | fail (exit 2) | CAS delete if still the same announcer | announces the commit |
-| unreadable | ref exists, blob unreadable | replaced by the transaction | fail | no-op | announces the commit |
+| unreadable | ref exists, blob unreadable | replaced by the transaction | fail | reports another process (exit 0) | announces the commit |
 
 ### 5.2 Identity resolution
 
@@ -218,7 +219,8 @@ re-pointing its previous file into a loop can neither fork forever nor block the
 | --- | --- | --- | --- |
 | claim | announced (overlaps reported) | internal error | invalid usage |
 | guard | announced (overlaps reported) | internal error | invalid usage |
-| renew / release | done | internal error | not yours or expired |
+| renew | renewed | internal error | not yours, expired, or changed |
+| release | done (a foreign announcement is reported on stderr, never removed) | internal error | invalid usage |
 | board / mode / lesson / recall | done | internal error | invalid usage |
 | doctor | healthy | a check failed | invalid usage |
 | hook pre-commit | always (announcement best effort) | n/a | n/a |
@@ -299,7 +301,7 @@ starts on the same scope.
 - Announcements are advisory: a malicious actor can push refs directly, and
   `--no-verify` / libgit2 clients bypass local hooks. The board is a coordination
   device, not a security boundary, and it never prevents a write.
-- Identity is enforced per process: each worker SHOULD have its own `HIVE_AGENT`.
+- Identity is attributed per process: each worker SHOULD have its own `HIVE_AGENT`.
   Workers that share one agent name MUST set a distinct `HIVE_INSTANCE` so their
   announcements are distinguishable.
 - No secrets are stored in refs; treat the board as public within the repository.

@@ -6,34 +6,36 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![git](https://img.shields.io/badge/git-%3E%3D2.40-orange.svg)](https://git-scm.com/)
 
-**共识 = 共享状态 + 集体记忆。** 当多个 agent 在同一个 git 仓库里工作时，
-hive-consensus 让所有 agent 看到同一个事实来源：一块公告板（谁在做什么、在写哪些
+**共识 = 共享状态 + 集体记忆。** 当多个智能体在同一个 git 仓库里工作时，
+hive-consensus 让所有智能体看到同一个事实来源：一块公告板（谁在做什么、在写哪些
 文件），以及一份集体记忆（经验、角色契约、裁决结论）。这些状态全部存放在 git refs
 和 `.hive/` 下的文件里——没有服务、没有协调中心、没有数据库。
 
 ```
 refs/hive/v1/lease/<path>      谁公告了要写这个路径，公告到什么时候
-refs/hive/v1/board/<agent>     每个 agent 当前在做什么
+refs/hive/v1/board/<agent>     每个智能体当前在做什么
 refs/hive/v1/mode              free，或测试红了时的 freeze（只是调度建议）
-.hive/lessons/*.md             一个 agent 学到的，留给下一个 agent
+.hive/lessons/*.md             一个智能体学到的，留给下一个智能体
 ```
 
-因为状态就是 git，push 会和代码一起带走公告，任何 fetch 到的 agent 看到的是同一块
+`lease/` 是历史遗留的 ref 名：里面存的是公告，从来不是排他声明。
+
+因为状态就是 git，push 会和代码一起带走公告，任何 fetch 到的智能体看到的是同一块
 公告板和同一份记忆。
 
-> 源码约 1.6k 行，零依赖，要求 git >= 2.40
+> 源码约 1.9k 行，零依赖，要求 git >= 2.40
 
-**适合**：多个 agent（或 agent 与人）共用一个 checkout；需要互相看见、又不想互相
+**适合**：多个智能体（或智能体与人）共用一个 checkout；需要互相看见、又不想互相
 排队的 swarm；不想为了协调先搭一套基础设施的团队。
 
-**不适合**：把 agent 挡在某个文件之外（这里不挡任何人——并发修改在提交时合并）；
-跨机器的集群协调（refs 需要 push/fetch 循环）；只有一个 agent 的项目。
+**不适合**：把智能体挡在某个文件之外（这里不挡任何人——并发修改在提交时合并）；
+跨机器的集群协调（refs 需要 push/fetch 循环）；只有一个智能体的项目。
 
 ---
 
 ## 要解决的问题
 
-两个 agent 都读到 src/auth.ts，都开始改，最后都提交。一个人悄悄输掉；或者两人各花
+两个智能体都读到 src/auth.ts，都开始改，最后都提交。一个人悄悄输掉；或者两人各花
 十分钟，制造一个没人想要的冲突。更糟的是：其中一个搞明白了这段代码，但这份知识随
 会话结束一起消失。
 
@@ -41,15 +43,15 @@ git 不知道谁在工作、谁在动哪些文件、上次谁学到了什么。
 
 ## 公告板：并发优先
 
-共识层不会挡在 agent 和它的工作之间，它只是一块公告板：
+共识层不会挡在智能体和它的工作之间，它只是一块公告板：
 
-- agent **公告**它接下来要写哪些路径（`hive claim` / `hive guard`）；
+- 智能体 **公告**它接下来要写哪些路径（`hive claim` / `hive guard`）；
 - 公告对所有人可见（`hive board`、事件日志、面板）；
-- **多个 agent 可以同时写同一个文件。** 公告永远不会拒绝另一个人动笔；
+- **多个智能体可以同时写同一个文件。** 公告永远不会拒绝另一个人动笔；
 - 路径有重叠时，公告者会看到其他人的公告作为 `overlaps`——这是有用的信息，不是
   停车标志；
 - 两人各自提交时，**merge-on-commit** 在提交时做三方合并。真正的冲突会以冲突标记
-  的形式留在文件里，改动不会被悄悄丢掉；agent 按正常方式解决后再提交。
+  的形式留在文件里，改动不会被悄悄丢掉；智能体按正常方式解决后再提交。
 
 于是常见情况——两个人改同一个文件的不同部分——直接就能并行；少见情况——同一段代码
 被改了两次——变成显式的冲突，而不是丢失更新。两种情况都不用等别人。
@@ -102,7 +104,7 @@ npx hive-consensus doctor      # 检查 git、钩子、当前公告和安装记�
 
 ## 60 秒演示
 
-两个 agent，一个文件，谁也不等谁：
+两个智能体，一个文件，谁也不等谁：
 
 ```bash
 # agent A 先公告
@@ -121,7 +123,7 @@ HIVE_AGENT=agent-B hive board
 ```
 
 两人分别提交。merge-on-commit 在提交时做三方合并；如果改动真的撞上，冲突会以标记的
-形式留在文件里，由 agent 解决——不会有改动被悄悄丢掉。
+形式留在文件里，由智能体解决——不会有改动被悄悄丢掉。
 
 ```bash
 HIVE_AGENT=agent-B git commit -am "add tests"
@@ -130,7 +132,7 @@ HIVE_AGENT=agent-B git commit -am "add tests"
 
 ## 共享知识与经验（集体记忆）
 
-公告板告诉 agent **现在**发生什么；记忆告诉它**以前**发生过什么。两者都是共识的一部分，
+公告板告诉智能体 **现在**发生什么；记忆告诉它**以前**发生过什么。两者都是共识的一部分，
 工作流把它们当成一对：**收工写、开工读。**
 
 ```bash
@@ -147,16 +149,16 @@ hive recall "token middleware"  # 正文提到这段文字的经验
 经验是 `.hive/lessons/` 下的小 markdown 文件，带 scope、evidence 和状态
 （hypothesis、confirmed、stale、promoted）。它们随仓库一起走。角色及其契约
 （`.hive/roles/*.md`）、提交上的 verdict 注记、mode ref 一起构成集体记忆：后来加入的
-agent 继承同一份事实，而不是重新踩一遍坑。
+智能体继承同一份事实，而不是重新踩一遍坑。
 
 ## 公告是怎么写的
 
 公告是 refs/hive/v1/lease/<path> 里的一个 JSON blob：公告者（含 instance）、任务和过期
-时间。写公告是一次 compare-and-swap：
+时间。写公告是一次比较并交换（CAS）：
 
 1. **一次性**读出当前公告（sha 和 blob 一起）；
 2. 计算 `overlaps`：key 与本次路径相同或是其祖先/后代目录的未过期公告，但要排除
-   自己的同一次工作（同一 agent 且同一 task：重试不会把自己报成重叠；同一 agent 的不同
+   自己的同一次工作（同一智能体且同一 task：重试不会把自己报成重叠；同一智能体的不同
    task 仍然会报）。overlaps 返回给调用方（并打印提示），但不会因此拒绝公告；
 3. 用 `git update-ref` 写入新公告，并发的公告会被干净地替换，而不是写坏 ref；
 4. 多个路径在同一个 `update-ref --stdin` 事务里写入；有界重试之后以最后写入者为准，
@@ -164,7 +166,8 @@ agent 继承同一份事实，而不是重新踩一遍坑。
 
 renew 和 release 同样是 compare-and-swap：renew 按读到的 sha 重写 `expiresAt`，release
 用 `git update-ref -d <ref> <old-sha>` 删除。因此一个过期进程无法清除或延长另一个
-agent 刚刚替换过的公告。公告过期或被 release 就直接消失，没有任何人需要等待它。
+智能体刚刚替换过的公告。公告过期后不再被报告，并在该 key 下次公告时被替换；release
+会真正删除 ref。没有任何人需要等待它。
 
 key 会编码进 ref 路径，并固定带一个叶子组件：src/auth.ts 的公告位于
 refs/hive/v1/lease/src/auth.ts/__key__。这个叶子避免了目录公告（src）和其中文件公告
@@ -172,7 +175,7 @@ refs/hive/v1/lease/src/auth.ts/__key__。这个叶子避免了目录公告（src
 
 ## 裁决与 CI
 
-测试运行器不属于 hive：CI（或 judge agent）把裁决记到提交上，再翻转 mode。整个过程
+测试运行器不属于 hive：CI（或充当裁判的智能体）把裁决记到提交上，再翻转 mode。整个过程
 不写代码、不改历史——裁决是 git note，mode 是一个 ref。
 
 ~~~bash
@@ -184,7 +187,7 @@ else
 fi
 ~~~
 
-freeze 是建议性的调度策略：supervisor 暂停派发新卡片，但绝不阻止任何人写文件。测试
+freeze 是建议性的调度策略：supervisor 暂停派发新任务，但绝不阻止任何人写文件。测试
 恢复后清除：
 
 ~~~bash
@@ -196,8 +199,8 @@ hive mode free
 两个工具各管一段：hive-consensus **公告**，merge-on-commit **合并**。
 
 1. `pre-commit`（hive）：把 staged 路径公告到公告板；永不拦截。
-2. `pre-commit`（merge-on-commit，链在后面）：把陈旧内容三方合并进这次提交；真正的
-   冲突会让提交停下并留下冲突标记，等 agent 解决。
+2. `pre-commit`（merge-on-commit，链在后面）：把陈旧内容三方合并进这次提交；真正的冲突
+   会带着标记一起提交，由智能体在后续提交里解决。
 
 `hive init` 会安装自己的钩子，并把它替换掉的钩子链在后面（hive -> previous）；
 merge-on-commit 也安装自己的钩子并链上它替换掉的钩子。最终链最多两层：
@@ -213,10 +216,10 @@ reference-transaction。
 
 ## 边界
 
-- **不是把别的 agent 挡在文件外的机制。** 它是公告板；同一个文件有多条公告是常态。
+- **不是把别的智能体挡在文件外的机制。** 它是公告板；同一个文件有多条公告是常态。
 - **默认单机。** refs 会随 git push 走，但不会自动 fetch。
-- **每个 worker 应有唯一身份。** 每个 worker 一个 HIVE_AGENT；如果 runner 必须复用
-  一个 agent 名，就给每个 worker 不同的 HIVE_INSTANCE，让公告可区分。
+- **每个工作进程应有唯一身份。** 每个工作进程一个 HIVE_AGENT；如果 runner 必须复用
+  一个智能体名，就给每个工作进程不同的 HIVE_INSTANCE，让公告可区分。
 - **钩子是可绕过的**（--no-verify、libgit2 提交、直接 push refs）。`hive board` 和
   事件日志是审计线索。
 - **经验是纯文本。** 没有 embedding，排序只看 scope 匹配与新旧。
