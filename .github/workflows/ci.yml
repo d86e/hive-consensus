@@ -66,4 +66,15 @@ jobs:
           # Nothing is gated: the holder commits normally as well.
           echo "holder" >> src/auth.ts
           HIVE_AGENT=ci git commit -qam holder-edit
-          node "$GITHUB_WORKSPACE/bin/hive.js" board --json | grep -q "src/auth.ts"
+          # Capture the whole output before matching. An early-exiting consumer
+          # (grep -q) can close the pipe while the CLI is still printing, which
+          # surfaces as an unhandled EPIPE on a fast runner.
+          board="$(node "$GITHUB_WORKSPACE/bin/hive.js" board --json)"
+          printf '%s\n' "$board"
+          case "$board" in
+            *src/auth.ts*) ;;
+            *)
+              echo "board --json does not list the announced path src/auth.ts" >&2
+              exit 1
+              ;;
+          esac
