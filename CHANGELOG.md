@@ -15,6 +15,10 @@ All notable changes to this project are documented here. The format follows
 
 - The CI smoke check verifies announcement semantics instead of the retired lease gate.
 
+### Published
+
+- npm: `hive-consensus@1.5.1` on 2026-12-04.
+
 ## [1.5.0] - 2026-12-04
 
 Consensus is a shared announcement board plus collective memory, not an exclusive
