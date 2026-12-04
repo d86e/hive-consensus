@@ -68,6 +68,10 @@ concurrent edits are reconciled by merge-on-commit when the commit is created.
   `HIVE_DISABLE` semantics), `pre-merge-commit`/`reference-transaction` installation and
   the fail-closed hook resolution path.
 
+### Published
+
+- npm: `hive-consensus@1.5.0` on 2026-12-04.
+
 ## [1.4.1] - 2026-12-04
 
 ### Fixed
