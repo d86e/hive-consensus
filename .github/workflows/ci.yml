@@ -40,22 +40,30 @@ jobs:
           node "$GITHUB_WORKSPACE/bin/hive.js" init
           node "$GITHUB_WORKSPACE/bin/hive.js" init
           node "$GITHUB_WORKSPACE/bin/hive.js" doctor | tee doctor.out
-          grep -q "hook chains: pre-commit depth=1" doctor.out
-          HIVE_AGENT=ci node "$GITHUB_WORKSPACE/bin/hive.js" claim src/auth.ts --task ci
-          # Make the installed hooks resolve this checkout without the npm registry.
+          grep -q "pre-commit hook: installed (announce-only, chain depth 1)" doctor.out
+          grep -q "pre-commit chain: pre-commit" doctor.out
+          # 1.5 retired the interception hooks: init installs pre-commit only.
+          for retired in pre-merge-commit reference-transaction; do
+            test ! -e ".git/hooks/$retired"
+            # A stale 1.4 shim still answers exit 0, so an upgrade cannot block a commit.
+            node "$GITHUB_WORKSPACE/bin/hive.js" hook "$retired" < /dev/null
+          done
+          # Make the installed hook resolve this checkout without the npm registry.
           mkdir -p "$repo/.ci-bin"
           printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v node)" "$GITHUB_WORKSPACE/bin/hive.js" > "$repo/.ci-bin/hive-consensus"
           chmod +x "$repo/.ci-bin/hive-consensus"
           export PATH="$repo/.ci-bin:$PATH"
-          for hook in pre-commit pre-merge-commit reference-transaction; do
-            sh -n ".git/hooks/$hook"
-          done
-          # The gate must refuse, not skip, a commit to a path leased to another agent.
+          sh -n .git/hooks/pre-commit
+          # Consensus is an announcement board, not a lease gate: another agent's
+          # live announcement is a hint, never a refusal. The commit must land and
+          # the hook must report the overlap.
+          HIVE_AGENT=ci node "$GITHUB_WORKSPACE/bin/hive.js" claim src/auth.ts --task ci
           echo "tamper" >> src/auth.ts
           git add src/auth.ts
-          if HIVE_AGENT=other git commit -qm blocked; then
-            echo "expected the hook to refuse a commit to a leased path" >&2
-            exit 1
-          fi
-          # The holder is not blocked by its own lease.
-          HIVE_AGENT=ci git commit -qm holder-edit
+          HIVE_AGENT=other git commit -qm other-edit 2> commit.err
+          grep -q "also announced by ci" commit.err
+          grep -q '"kind":"commit_announce"' .hive/events.jsonl
+          # Nothing is gated: the holder commits normally as well.
+          echo "holder" >> src/auth.ts
+          HIVE_AGENT=ci git commit -qam holder-edit
+          node "$GITHUB_WORKSPACE/bin/hive.js" board --json | grep -q "src/auth.ts"
