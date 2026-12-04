@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - 2026-12-04
+
+### Documentation
+
+- README, SPEC and CHANGELOG aligned with the announcement semantics introduced in
+  1.5.0.
+
+### CI
+
+- The CI smoke check verifies announcement semantics instead of the retired lease gate.
+
 ## [1.5.0] - 2026-12-04
 
 Consensus is a shared announcement board plus collective memory, not an exclusive
