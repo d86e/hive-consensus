@@ -4,7 +4,7 @@ import { git, out } from "./git.js";
 import { repoInfo } from "./repo.js";
 import { HOOKS, MAX_CHAIN_DEPTH, RETIRED_HOOKS, analyzeHookChain, init } from "./init.js";
 import { list as boardList, publish, render as renderBoard, unpublish } from "./board.js";
-import { agentId, currentIdentity, instanceFor, stableAgent } from "./identity.js";
+import { agentId, currentIdentity, eventActor, instanceFor, stableAgent } from "./identity.js";
 import { claim, describeHolder, formatDuration, isExpired, isMine, listLeases, parseTtl, release, renew } from "./lease.js";
 import { getMode, setMode } from "./mode.js";
 import { add as addLesson, list as listLessons, recall } from "./lessons.js";
@@ -137,9 +137,9 @@ function commandClaim(argv) {
   const result = claim(repo, { keys: options.keys, identity, task: options.task, ttlMs });
 
   publish(repo, { agent: identity.agent, task: options.task || "", state: "working", files: result.keys });
-  append(repo, { actor: identity.agent, kind: "claim", keys: result.keys, ttlMs });
+  append(repo, { actor: eventActor(identity.agent), kind: "claim", keys: result.keys, ttlMs });
   if (result.overlaps.length > 0) {
-    append(repo, { actor: identity.agent, kind: "claim_overlap", keys: result.keys, overlaps: result.overlaps });
+    append(repo, { actor: eventActor(identity.agent), kind: "claim_overlap", keys: result.keys, overlaps: result.overlaps });
     for (const entry of result.overlaps) {
       process.stderr.write(
         "[hive] also announced by " + entry.agent + ": " + entry.key +
@@ -194,9 +194,9 @@ function commandGuard(argv) {
     );
   }
 
-  append(repo, { actor: agent, kind: "guard", keys: result.keys, ttlMs, collapsed: result.collapsed });
+  append(repo, { actor: eventActor(agent), kind: "guard", keys: result.keys, ttlMs, collapsed: result.collapsed });
   if (result.overlaps.length > 0) {
-    append(repo, { actor: agent, kind: "claim_overlap", keys: result.keys, overlaps: result.overlaps });
+    append(repo, { actor: eventActor(agent), kind: "claim_overlap", keys: result.keys, overlaps: result.overlaps });
   }
 
   if (options.json) {
@@ -225,7 +225,7 @@ function commandRenew(argv) {
     process.exit(2);
   }
   publish(repo, { agent: identity.agent, task: options.task || "", state: "working", files: keys });
-  append(repo, { actor: identity.agent, kind: "renew", keys });
+  append(repo, { actor: eventActor(identity.agent), kind: "renew", keys });
   process.stdout.write("renewed " + keys.join(", ") + "\n");
 }
 
@@ -237,7 +237,7 @@ function commandRelease(argv) {
   const result = release(repo, { keys, identity });
   if (result.released.length > 0) {
     process.stdout.write("released " + result.released.join(", ") + "\n");
-    append(repo, { actor: identity.agent, kind: "release", keys: result.released });
+    append(repo, { actor: eventActor(identity.agent), kind: "release", keys: result.released });
   } else {
     process.stdout.write("nothing to release\n");
   }
@@ -266,7 +266,7 @@ function commandMode(argv) {
     return;
   }
   const mode = setMode(repo, options.keys[0], options.reason);
-  append(repo, { actor: agentId(repo), kind: "mode", mode: mode.mode, reason: mode.reason });
+  append(repo, { actor: eventActor(agentId(repo)), kind: "mode", mode: mode.mode, reason: mode.reason });
   process.stdout.write("mode: " + mode.mode + " (advisory: pauses dispatch, never blocks writes)\n");
 }
 
@@ -299,7 +299,7 @@ function commandLesson(argv) {
   const text = words.join(" ");
   if (!text) fail("lesson text is required", 2);
   const result = addLesson(repo, { scope, evidence, status, text });
-  append(repo, { actor: agentId(repo), kind: "lesson", id: result.id, scope });
+  append(repo, { actor: eventActor(agentId(repo)), kind: "lesson", id: result.id, scope });
   process.stdout.write("lesson " + result.id + "\n");
 }
 
@@ -339,7 +339,7 @@ function commandVerdict(argv) {
   }
   if (!result) fail("verdict needs --result pass|fail", 2);
   const saved = addVerdict(repo, { sha: sub && !sub.startsWith("-") ? sub : null, result, note });
-  append(repo, { actor: agentId(repo), kind: "verdict", sha: saved.sha, result });
+  append(repo, { actor: eventActor(agentId(repo)), kind: "verdict", sha: saved.sha, result });
   process.stdout.write(saved.sha.slice(0, 8) + " " + saved.text + "\n");
 }
 
@@ -364,7 +364,7 @@ function commandDoctor() {
   const live = announcements.filter((entry) => !isExpired(entry.value, now)).length;
   const expired = announcements.length - live;
   const mode = getMode(repo);
-  const config = configChecks(repo, { actor: agentId(repo) });
+  const config = configChecks(repo, { actor: eventActor(agentId(repo)) });
   const rows = [
     ["git", gitVersion, true],
     ["node", process.version, true],

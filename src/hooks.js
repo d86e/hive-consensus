@@ -1,6 +1,6 @@
 import { append } from "./events.js";
 import { git } from "./git.js";
-import { configuredIdentity, stableAgent } from "./identity.js";
+import { configuredIdentity, eventActor, stableAgent } from "./identity.js";
 import { listLeases, overlapsFor } from "./lease.js";
 import { publish } from "./board.js";
 
@@ -33,7 +33,7 @@ export function preCommit(repo) {
     const overlaps = overlapsFor(paths, listLeases(repo), identity);
     publish(repo, { agent, task: "", state: "working", files: paths });
     append(repo, {
-      actor: agent,
+      actor: eventActor(agent),
       kind: "commit_announce",
       op: "commit",
       paths,

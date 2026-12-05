@@ -46,6 +46,18 @@ export function stableAgent(repo) {
   return "toolguard@" + os.hostname();
 }
 
+
+/**
+ * Event attribution decoupled from the claim identity. HIVE_EVENT_ACTOR is set
+ * by the runner for worker CLI calls (worker:<role>); the claim owner still uses
+ * HIVE_AGENT so leases/recovery keep the runner identity.
+ * @param {string} fallback
+ * @returns {string}
+ */
+export function eventActor(fallback) {
+  const value = (process.env.HIVE_EVENT_ACTOR || "").trim();
+  return value !== "" ? value : fallback;
+}
 /** The { agent, instance } pair for a command that always runs under some name. */
 export function currentIdentity(repo, agent) {
   const selected = agent || agentId(repo);
