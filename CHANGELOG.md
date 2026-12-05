@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows
   owners/leases keep `HIVE_AGENT`, while claim/guard/renew/release/commit_announce
   events can be attributed to `worker:<role>` by the runner.
 
+### Published
+
+- npm: `hive-consensus@1.5.2` on 2026-12-06.
+
 ## [1.5.1] - 2026-12-04
 
 ### Documentation
