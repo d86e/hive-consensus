@@ -31,6 +31,10 @@ All notable changes to this project are documented here. The format follows
 - Tests: strict vs lenient row timestamps, `--keep` event-row counting, backup
   retention cap, stale and live lock behaviour, symlink refusal for prune and append,
   and a concurrent writer/pruner conservation run. 8 new tests (22 events tests).
+### Published
+
+- npm: `hive-consensus@1.5.3` on 2026-12-06.
+
 ## [1.5.2] - 2026-12-06
 
 ### Added
