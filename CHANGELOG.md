@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.3] - 2026-12-06
+
+### Fixed
+
+- Event-log prune/append race (P0-2): `append` and `events prune` now share
+  `.hive/events.lock` (lock file plus stale detection: a dead owner or a lock older
+  than 10 s is broken). A prune can no longer read, filter and rename a snapshot that
+  drops events appended during the rewrite; append stays best-effort and skips one
+  event when a foreign live lock holds the log instead of failing the command.
+- Strict event timestamps (P0-3): rows are pruned by their `ts` only when it is a
+  strict ISO-8601 instant. Lenient or impossible values (`"0"`, `"12-31-2025"`,
+  `"Dec 31 2025"`, `2026-02-30T00:00:00Z`, numeric or missing `ts`) are bad rows and
+  are always kept; `--before` rejects them as usage errors.
+- `--keep N` counts event rows (JSON object lines). Blank and malformed lines are kept
+  outside the count, so they can no longer consume the protection meant for events.
+- Backups are capped at 10 (`MAX_BACKUPS`): after a successful prune only the newest
+  backups remain and older `.hive/events.jsonl.bak-*` files are removed.
+- The rewritten log is written to a temporary sibling and fsynced before the atomic
+  rename; the backup and the parent directory are fsynced best-effort.
+- A symlinked `.hive/events.jsonl` is never followed: prune refuses with exit 1, append
+  skips the event, and the symlink target is never modified.
+
+### Added
+
+- Tests: strict vs lenient row timestamps, `--keep` event-row counting, backup
+  retention cap, stale and live lock behaviour, symlink refusal for prune and append,
+  and a concurrent writer/pruner conservation run. 8 new tests (22 events tests).
 ## [1.5.2] - 2026-12-06
 
 ### Added
@@ -319,6 +346,7 @@ Consensus hardening: fixes the 7 BLOCKERs and the M1 MAJOR from
 - hive doctor: checks node, git, hook installation, mode and active leases.
 - Local telemetry in .hive/events.jsonl (gitignored).
 
+[1.5.3]: https://github.com/d86e/hive-consensus/releases/tag/v1.5.3
 [1.5.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.5.0
 [1.4.1]: https://github.com/d86e/hive-consensus/releases/tag/v1.4.1
 [1.4.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.4.0

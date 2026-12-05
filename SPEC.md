@@ -250,21 +250,33 @@ and not part of the protocol state.
 `hive events prune --before <ISO-8601> [--keep N] [--dry-run] [--json]` rewrites
 `.hive/events.jsonl` and nothing else (no refs, no source files).
 
-- keeps every line whose `ts` is at or after `--before`;
-- additionally keeps the newest `N` lines with `--keep N`, even when they are older
-  than the cutoff;
-- always keeps a line whose timestamp cannot be parsed (invalid JSON or a bad `ts`):
-  a record that cannot be dated is never deleted;
+- keeps every event row whose `ts` is a strict ISO-8601 instant at or after `--before`;
+- additionally keeps the newest `N` **event rows** with `--keep N`, even when they are
+  older than the cutoff. Only JSON object lines are event rows: blank lines and
+  malformed lines are always kept and do not consume the `--keep` count;
+- always keeps an event row whose `ts` is not a strict ISO-8601 instant (lenient forms
+  such as `"0"`, `"12-31-2025"` or `"Dec 31 2025"`, impossible dates such as
+  `2026-02-30T00:00:00Z`, numeric or missing `ts`): a record that cannot be judged is
+  never deleted;
+- serializes writers: `append` and `prune` take `.hive/events.lock` (a lock file with
+  stale detection — a dead owner or a lock older than 10 s is broken), so a prune can
+  never replace the log with a snapshot that misses an event appended during the
+  rewrite. A prune blocked by a live lock gives up and exits 1; append is best effort
+  and skips that one event instead of failing the command;
 - replaces the file atomically: the exact original bytes are first copied to
-  `.hive/events.jsonl.bak-<UTC timestamp>`, then the kept lines are written to a
-  temporary file in the same directory and renamed over the log;
+  `.hive/events.jsonl.bak-<UTC timestamp>` (fsynced), then the kept lines are written
+  to a temporary sibling, fsynced, and renamed over the log (the directory is fsynced
+  best effort). At most the newest 10 backups are kept; older ones are removed;
+- never follows a symlink: if `.hive/events.jsonl` is a symlink, prune refuses with
+  exit 1 and append skips the event, so the symlink target is never modified;
 - `--dry-run` only reports what would happen and changes nothing;
 - prints the removed and kept counts, or with `--json` one object carrying `before`,
   `keep`, `dryRun`, `total`, `removed`, `kept`, `backup` (null on dry-run or when
   nothing is removed), `file` and `exists`.
 
 An invalid `--before` value (not a strict ISO-8601 instant, or not a real calendar
-date such as 2026-02-30) is a usage error (exit 2) and leaves the log untouched.
+date such as 2026-02-30; lenient forms such as `0` or `12-31-2025`) is a usage error
+(exit 2) and leaves the log untouched.
 
 ## 9. Verdicts
 
