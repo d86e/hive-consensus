@@ -222,6 +222,7 @@ re-pointing its previous file into a loop can neither fork forever nor block the
 | renew | renewed | internal error | not yours, expired, or changed |
 | release | done (a foreign announcement is reported on stderr, never removed) | internal error | invalid usage |
 | board / mode / lesson / recall | done | internal error | invalid usage |
+| events prune | pruned (or dry-run report) | internal error | invalid usage or timestamp |
 | doctor | healthy | a check failed | invalid usage |
 | hook pre-commit | always (announcement best effort) | n/a | n/a |
 | hook pre-merge-commit / reference-transaction | always (legacy shim compatibility) | n/a | n/a |
@@ -242,6 +243,28 @@ commit_announce, migrate.
 `commit_announce` carries `op` (commit), the staged `paths` and the same `overlaps`
 shape for paths another agent is writing. The file is local telemetry: it is gitignored
 and not part of the protocol state.
+
+
+### 8.1 Pruning the event log
+
+`hive events prune --before <ISO-8601> [--keep N] [--dry-run] [--json]` rewrites
+`.hive/events.jsonl` and nothing else (no refs, no source files).
+
+- keeps every line whose `ts` is at or after `--before`;
+- additionally keeps the newest `N` lines with `--keep N`, even when they are older
+  than the cutoff;
+- always keeps a line whose timestamp cannot be parsed (invalid JSON or a bad `ts`):
+  a record that cannot be dated is never deleted;
+- replaces the file atomically: the exact original bytes are first copied to
+  `.hive/events.jsonl.bak-<UTC timestamp>`, then the kept lines are written to a
+  temporary file in the same directory and renamed over the log;
+- `--dry-run` only reports what would happen and changes nothing;
+- prints the removed and kept counts, or with `--json` one object carrying `before`,
+  `keep`, `dryRun`, `total`, `removed`, `kept`, `backup` (null on dry-run or when
+  nothing is removed), `file` and `exists`.
+
+An invalid `--before` value (not a strict ISO-8601 instant, or not a real calendar
+date such as 2026-02-30) is a usage error (exit 2) and leaves the log untouched.
 
 ## 9. Verdicts
 

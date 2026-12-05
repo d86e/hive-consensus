@@ -78,6 +78,7 @@ of a lost update. Neither case waits for another agent.
 | hive recall src/auth.ts | read what earlier agents learned about this path |
 | hive verdict <sha> --result pass\|fail --note "..." | attach a test verdict to a commit, in git notes |
 | hive claim conflict/<id> | announce that you are handling a merge conflict recorded by merge-on-commit |
+| hive events prune --before <ISO8601> [--keep N] [--dry-run] | drop old event-log rows; backup first, atomic replace |
 
 ## Install
 

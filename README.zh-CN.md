@@ -69,6 +69,7 @@ git 不知道谁在工作、谁在动哪些文件、上次谁学到了什么。
 | hive recall src/auth.ts | 读取前人关于这个路径的经验 |
 | hive verdict <sha> --result pass\|fail --note "..." | 把测试裁决挂到提交上（git notes） |
 | hive claim conflict/<id> | 公告你正在处理 merge-on-commit 记录下来的冲突 |
+| hive events prune --before <ISO8601> [--keep N] [--dry-run] | 清理旧事件日志行；先备份再原子替换 |
 
 ## 安装
 

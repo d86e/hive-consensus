@@ -8,7 +8,7 @@ import { agentId, currentIdentity, instanceFor, stableAgent } from "./identity.j
 import { claim, describeHolder, formatDuration, isExpired, isMine, listLeases, parseTtl, release, renew } from "./lease.js";
 import { getMode, setMode } from "./mode.js";
 import { add as addLesson, list as listLessons, recall } from "./lessons.js";
-import { append } from "./events.js";
+import { append, parseBefore, prune } from "./events.js";
 import { extractPaths, guard, parsePayload } from "./guard.js";
 import { preCommit, preMergeCommit, referenceTransaction } from "./hooks.js";
 import { addVerdict, listVerdicts, showVerdict } from "./verdict.js";
@@ -37,6 +37,8 @@ const USAGE = [
   "  hive verdict <sha> --result pass|fail [--note N]  attach a test verdict (git notes)",
   "  hive verdict show [<sha>] | list           read verdicts",
   "  hive doctor                               check git, the hook, announcements and config",
+  "  hive events prune --before <ISO8601> [--keep N] [--dry-run] [--json]",
+  "                                            drop old event-log rows (backup first, atomic replace)",
   "",
   "ENVIRONMENT",
   "  HIVE_AGENT=name        identity used for announcements and the board",
@@ -397,6 +399,61 @@ function commandDoctor() {
   process.exit(failed ? 1 : 0);
 }
 
+/**
+ * hive events prune: rewrites .hive/events.jsonl only. The backup and the atomic
+ * replace live in events.js; this layer validates the flags and renders the counts.
+ */
+function commandEvents(argv) {
+  if (argv[0] !== "prune") fail("events needs a subcommand: prune", 2);
+  const rest = argv.slice(1);
+  let before = null;
+  let keep = null;
+  let dryRun = false;
+  let json = false;
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === "--before") before = takeValue(rest, i++, arg);
+    else if (arg === "--keep") {
+      const raw = takeValue(rest, i++, arg).trim();
+      if (!/^\d+$/.test(raw)) fail("--keep needs a non-negative integer", 2);
+      keep = Number(raw);
+    } else if (arg === "--dry-run") dryRun = true;
+    else if (arg === "--json") json = true;
+    else if (arg.startsWith("-")) unknown(arg);
+    else fail("unexpected events argument: " + arg, 2);
+  }
+  if (before === null) fail("events prune needs --before <ISO8601>", 2);
+
+  let cutoff;
+  try {
+    cutoff = parseBefore(before);
+  } catch (error) {
+    fail(error.message, 2);
+  }
+  const repo = repoInfo(process.cwd());
+  let result;
+  try {
+    result = prune(repo, { before: cutoff, keep, dryRun });
+  } catch (error) {
+    fail("could not prune .hive/events.jsonl: " + (error && error.message ? error.message : String(error)), 1);
+  }
+
+  if (json) {
+    process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+    return;
+  }
+  if (dryRun) {
+    process.stdout.write(
+      "dry-run: would remove " + result.removed + " of " + result.total + " events (kept " + result.kept + "); no files changed\n",
+    );
+  } else if (result.removed === 0) {
+    process.stdout.write("nothing to prune: all " + result.total + " events are kept\n");
+  } else {
+    process.stdout.write("removed " + result.removed + " of " + result.total + " events (kept " + result.kept + ")\n");
+    if (result.backup) process.stdout.write("backup: " + result.backup + "\n");
+  }
+}
+
 function commandHook(argv) {
   const hook = argv[0];
   const repo = repoInfo(process.cwd());
@@ -427,6 +484,7 @@ export function run(argv) {
     if (command === "recall") return commandRecall(rest);
     if (command === "verdict") return commandVerdict(rest);
     if (command === "doctor") return commandDoctor();
+    if (command === "events") return commandEvents(rest);
     if (command === "hook") return commandHook(rest);
     fail("unknown command: " + command, 2);
   } catch (error) {
