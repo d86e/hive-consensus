@@ -10,6 +10,12 @@ All notable changes to this project are documented here. The format follows
 
 - README (en + zh): link the lesson-experience section to hive `docs/OPERATIONS.md`, the day-two operations map (archiving, cross-repo watches).
 
+## [1.7.1] - 2026-12-08
+
+### Documentation
+
+- Terminology unified on "task" in docs, SPEC and hook messages (event format and
+  CLI output unchanged). No code or behavior change.
 ## [1.7.0] - 2026-12-08
 
 ### Added
