@@ -1,27 +1,86 @@
 name: Publish
 
 on:
-  release:
-    types: [published]
+  # A version bump pushed to main publishes that version; a v* tag push publishes
+  # the tagged version. An ordinary push only runs the CI workflow: the decide job
+  # finds no version change here and skips the test/publish jobs.
+  push:
+    branches: [main]
+    tags: ['v[0-9]*']
   workflow_dispatch:
 
 permissions:
   contents: read
   id-token: write # required for npm trusted publishing (OIDC)
 
+# A release usually pushes the version-bump commit and the tag together. Run the
+# two publish attempts one after the other so the second sees the version already
+# on npm and skips it instead of racing into a 409.
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
 jobs:
-  publish:
+  decide:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.decide.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Decide whether this run publishes
+        id: decide
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          publish=false
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            publish=true
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            case "${GITHUB_REF_NAME}" in
+              v[0-9]*) publish=true ;;
+              *) echo "tag ${GITHUB_REF_NAME} is not a v* release tag; not publishing" ;;
+            esac
+          elif [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            current="$(node -p "require('./package.json').version")"
+            previous=""
+            case "$BEFORE" in
+              ""|0000000000000000000000000000000000000000) ;;
+              *)
+                previous="$(git show "${BEFORE}:package.json" 2>/dev/null | node -e 'let raw = ""; process.stdin.on("data", (chunk) => (raw += chunk)).on("end", () => { try { process.stdout.write(String(JSON.parse(raw).version || "")); } catch { } });' || true)"
+                ;;
+            esac
+            echo "package.json version: previous=${previous:-<none>} current=${current}"
+            if [ "$current" != "$previous" ]; then publish=true; fi
+          fi
+          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
+          echo "publish decision: ${publish}"
+
+  test:
+    needs: decide
+    if: needs.decide.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm test
 
+  publish:
+    needs: [decide, test]
+    if: needs.decide.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-
       - name: Verify tag matches package version
-        if: github.event_name == 'release'
+        if: github.ref_type == 'tag'
         run: |
           set -euo pipefail
           version="$(node -p "require('./package.json').version")"
@@ -29,9 +88,19 @@ jobs:
             echo "tag ${GITHUB_REF_NAME} does not match package version v${version}" >&2
             exit 1
           fi
-
-      - name: Test
-        run: npm test
-
+      - name: Check whether the version is already on npm
+        id: registry
+        run: |
+          set -euo pipefail
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+          if npm view "${name}@${version}" version >/dev/null 2>&1; then
+            echo "already=true" >> "$GITHUB_OUTPUT"
+            echo "${name}@${version} is already published; skipping npm publish."
+          else
+            echo "already=false" >> "$GITHUB_OUTPUT"
+            echo "${name}@${version} is not on npm yet; publishing."
+          fi
       - name: Publish to npm
+        if: steps.registry.outputs.already != 'true'
         run: npm publish --provenance --access public

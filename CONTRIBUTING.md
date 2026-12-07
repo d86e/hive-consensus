@@ -38,9 +38,12 @@ namespace if the change is incompatible.
 Publishing runs from CI with npm trusted publishing: no tokens, signed provenance.
 
 1. Bump version in package.json and add a CHANGELOG entry.
-2. Commit, then tag and push: git tag -a v1.0.1 -m v1.0.1 && git push origin main v1.0.1.
-3. Create a GitHub release for that tag. .github/workflows/publish.yml verifies the tag
-   matches package.json, runs the tests and publishes with provenance.
+2. Commit and push to main: the version change makes .github/workflows/publish.yml run
+   the tests and publish that version with provenance (a v* tag, when present, is
+   verified against package.json). A version that is already on npm is skipped.
+3. Tag the release and push the tag when you want a release tag; a v* tag push triggers
+   the same workflow and is a no-op for an already-published version. A GitHub release
+   is release notes only and no longer triggers a publish.
 
 The workflow needs a trusted publisher configured on npmjs.com (package settings,
 Trusted publishing, GitHub Actions, workflow publish.yml).
