@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows
 
 - Terminology unified on "task" in docs, SPEC and hook messages (event format and
   CLI output unchanged). No code or behavior change.
+### Published
+
+- npm: `hive-consensus@1.7.1` on 2026-12-08.
+
 ## [1.7.0] - 2026-12-08
 
 ### Added
