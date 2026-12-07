@@ -73,6 +73,10 @@ All notable changes to this project are documented here. The format follows
   task-scoped idempotency, recall ordering by wins-losses then recency, recall
   counters/events, stale listing (including the mtime fallback and read-only promise),
   concurrent record counting, and flag validation.
+### Published
+
+- npm: `hive-consensus@1.7.0` on 2026-12-08.
+
 ## [1.5.3] - 2026-12-06
 
 ### Fixed
