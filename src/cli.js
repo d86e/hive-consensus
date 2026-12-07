@@ -7,7 +7,7 @@ import { list as boardList, publish, render as renderBoard, unpublish } from "./
 import { agentId, currentIdentity, eventActor, instanceFor, stableAgent } from "./identity.js";
 import { claim, describeHolder, formatDuration, isExpired, isMine, listLeases, parseTtl, release, renew } from "./lease.js";
 import { getMode, setMode } from "./mode.js";
-import { add as addLesson, list as listLessons, recall } from "./lessons.js";
+import { add as addLesson, list as listLessons, recall, record as recordLesson, stale as staleLessons } from "./lessons.js";
 import { append, parseBefore, prune } from "./events.js";
 import { extractPaths, guard, parsePayload } from "./guard.js";
 import { preCommit, preMergeCommit, referenceTransaction } from "./hooks.js";
@@ -33,6 +33,9 @@ const USAGE = [
   "  hive mode [free|freeze] [--reason R]       advisory dispatch mode (never blocks writes)",
   "  hive lesson add --scope G [--evidence E] <text>",
   "  hive lesson list [--json]",
+  "  hive lesson record --lessons <id[,id...]> --outcome pass|fail [--task T]",
+  "                                            record a lesson outcome (atomic counters + event)",
+  "  hive lesson stale [--json] [--days 90]     list lessons whose experience decayed (read-only)",
   "  hive recall <path|query> [--limit N]       prior knowledge that applies",
   "  hive verdict <sha> --result pass|fail [--note N]  attach a test verdict (git notes)",
   "  hive verdict show [<sha>] | list           read verdicts",
@@ -281,7 +284,70 @@ function commandLesson(argv) {
     else for (const item of items) process.stdout.write(item.status + "  " + item.scope + "  " + item.text.split("\n")[0] + "\n");
     return;
   }
-  if (sub !== "add") fail("lesson needs add or list", 2);
+  if (sub === "record") {
+    let ids = [];
+    let outcome = null;
+    let task = null;
+    const rest = argv.slice(1);
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i];
+      if (arg === "--lessons") {
+        ids = ids.concat(takeValue(rest, i++, arg).split(",").map((id) => id.trim()).filter(Boolean));
+      } else if (arg === "--outcome") outcome = takeValue(rest, i++, arg);
+      else if (arg === "--task") task = takeValue(rest, i++, arg);
+      else if (arg.startsWith("-")) unknown(arg);
+      else fail("unexpected lesson record argument: " + arg, 2);
+    }
+    ids = [...new Set(ids)];
+    if (ids.length === 0) fail("lesson record needs --lessons <id[,id...]>", 2);
+    if (outcome !== "pass" && outcome !== "fail") fail("--outcome must be pass or fail", 2);
+    let result;
+    try {
+      result = recordLesson(repo, { ids, outcome, task, actor: eventActor(agentId(repo)) });
+    } catch (error) {
+      fail(error && error.message ? error.message : String(error), 2);
+    }
+    if (result.duplicate) {
+      process.stdout.write("already recorded " + outcome + " for " + ids.join(", ") + (task ? " (task " + task + ")" : "") + "\n");
+    } else {
+      process.stdout.write("recorded " + outcome + " for " + ids.join(", ") + "\n");
+    }
+    return;
+  }
+
+  if (sub === "stale") {
+    const rest = argv.slice(1);
+    let json = false;
+    let days = 90;
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i];
+      if (arg === "--json") json = true;
+      else if (arg === "--days") {
+        const raw = takeValue(rest, i++, arg).trim();
+        if (!/^\d+$/.test(raw)) fail("--days needs a non-negative integer", 2);
+        days = Number(raw);
+      } else if (arg.startsWith("-")) unknown(arg);
+      else fail("unexpected lesson stale argument: " + arg, 2);
+    }
+    let items;
+    try {
+      items = staleLessons(repo, { days });
+    } catch (error) {
+      fail(error && error.message ? error.message : String(error), 2);
+    }
+    if (json) process.stdout.write(JSON.stringify(items, null, 2) + "\n");
+    else if (items.length === 0) process.stdout.write("No stale lessons.\n");
+    else {
+      for (const item of items) {
+        process.stdout.write(
+          item.reasons.join(",") + "  " + item.id + "  " + item.scope + "  wins=" + item.wins +
+            " losses=" + item.losses + " lastUsedAt=" + (item.lastUsedAt || "never") + "\n",
+        );
+      }
+    }
+    return;
+  }
+  if (sub !== "add") fail("lesson needs add, list, record or stale", 2);
 
   let scope = "*";
   let evidence = "";
@@ -307,7 +373,7 @@ function commandRecall(argv) {
   const options = parseCommon(argv);
   if (options.keys.length === 0) fail("recall needs a path or query", 2);
   const repo = repoInfo(process.cwd());
-  const items = recall(repo, options.keys.join(" "), { limit: 5 });
+  const items = recall(repo, options.keys.join(" "), { limit: 5, actor: eventActor(agentId(repo)) });
   if (options.json) process.stdout.write(JSON.stringify(items, null, 2) + "\n");
   else if (items.length === 0) process.stdout.write("Nothing relevant.\n");
   else for (const item of items) process.stdout.write("[" + item.status + "] " + item.text.slice(0, 200) + "\n");

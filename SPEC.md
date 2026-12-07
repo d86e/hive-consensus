@@ -236,12 +236,14 @@ Every command appends one JSON line to .hive/events.jsonl (best effort; never fa
   "keys": ["src/auth.ts"], "ttlMs": 300000 }
 ```
 
-kind is one of claim, claim_overlap, renew, release, mode, lesson, verdict, guard,
-commit_announce, migrate.
+kind is one of claim, claim_overlap, renew, release, mode, lesson, lesson_recalled,
+lesson_outcome, verdict, guard, commit_announce, migrate.
 
 `claim_overlap` carries the `overlaps` entries (`key`, `agent`, `task`, `expiresAt`).
-`commit_announce` carries `op` (commit), the staged `paths` and the same `overlaps`
-shape for paths another agent is writing. The file is local telemetry: it is gitignored
+`lesson_recalled` carries the `query` and the returned lesson `lessons` ids.
+`lesson_outcome` carries the updated lesson `lessons` ids, `outcome` (pass or fail) and
+the optional `task` id. `commit_announce` carries `op` (commit), the staged `paths` and
+the same `overlaps` shape for paths another agent is writing. The file is local telemetry: it is gitignored
 and not part of the protocol state.
 
 
@@ -308,17 +310,51 @@ One file per lesson under .hive/lessons/, named <iso-timestamp>-<hash>.md:
 scope: src/**
 evidence: 4a1f2c
 status: hypothesis
+recalls: 0
+wins: 0
+losses: 0
+lastUsedAt: 
 ---
 Text of the lesson.
 ```
 
 status is hypothesis, confirmed, stale or promoted. Only confirmed and promoted
 lessons are returned by recall with a ranking bonus; stale lessons are never returned.
-scope accepts comma-separated globs where ** matches across directories.
+scope accepts comma-separated globs where ** matches across directories. Unknown
+frontmatter keys written by other tools are preserved on update.
+
+### 10.1 Experience counters
+
+- `recalls` counts how often the lesson was returned by `hive recall`;
+- `wins` / `losses` count pass/fail outcomes recorded with `hive lesson record`;
+- `lastUsedAt` is the ISO instant of the last recall or recorded outcome (empty when
+  the lesson was never used).
+
+`hive lesson record --lessons <id[,id...]> --outcome pass|fail [--task id]` validates
+every id before writing anything, then updates the selected lessons as one batch: a
+`.hive/lessons.lock` cross-process lock plus a per-file atomic replace, with a rollback
+of already written files if a later write fails. A pass increments `wins`, a fail
+increments `losses`, both set `lastUsedAt`, and one `lesson_outcome` event is appended.
+With `--task` the record is idempotent: an existing `lesson_outcome` with the same
+task, outcome and lesson set makes the command a no-op, so a retried pipeline cannot
+double-count. Without `--task` every call counts.
+
+`hive lesson stale [--json] [--days 90]` lists lessons whose experience has decayed:
+`losses >= 2` with `wins == 0`, or `lastUsedAt` older than N days (a lesson without
+`lastUsedAt` uses its file mtime). Reasons are `losses` and `unused`. The command is
+read-only: it never edits or deletes a lesson.
+
+### 10.2 Recall ranking
+
+`hive recall` first filters by relevance (scope glob match, text match, status bonus),
+then orders the matching lessons by `wins - losses` (descending), then by the most
+recent `lastUsedAt`, then by raw relevance. Each returned lesson increments `recalls`,
+sets `lastUsedAt`, and the command emits one `lesson_recalled` event with the query and
+the returned ids.
 
 Lessons are the memory half of the consensus and are meant to be used as a pair with
 the announcement board: write one when a task finishes, read them when a new task
-starts on the same scope.
+starts on the same scope, and record whether the advice helped.
 
 ## 11. Requirements
 

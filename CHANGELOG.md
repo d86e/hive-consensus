@@ -4,6 +4,39 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-07
+
+### Added
+
+- Lesson experience decay: lesson frontmatter now carries `recalls`, `wins`, `losses`
+  and `lastUsedAt`, so the collective memory can tell advice that worked from advice
+  that did not.
+- `hive lesson record --lessons <id[,id...]> --outcome pass|fail [--task id]` updates
+  the experience counters atomically: every id is validated before anything is written,
+  the batch runs under `.hive/lessons.lock`, each file is replaced atomically and a
+  mid-batch failure rolls the already written files back. A pass increments `wins`, a
+  fail increments `losses`, both touch `lastUsedAt`, and one `lesson_outcome` event is
+  appended. With `--task` the record is idempotent (the same task, outcome and lesson
+  set is a no-op), so retried pipelines cannot double-count.
+- `hive lesson stale [--json] [--days 90]`: a read-only list of lessons whose
+  experience decayed — `losses >= 2` with `wins == 0` (reason `losses`), or
+  `lastUsedAt` older than N days (reason `unused`, falling back to the file mtime when
+  the lesson was never used). Nothing is edited or deleted.
+- `hive recall` now ranks matches by `wins - losses`, then by the most recent use,
+  counts a recall and emits a `lesson_recalled` event.
+- Events: `lesson_recalled` and `lesson_outcome` are documented in SPEC section 8.
+
+### Changed
+
+- README (English and 简体中文) documents the experience counters, the record/stale
+  commands and the recall ranking.
+
+### Tests
+
+- Nine new lesson tests: counter defaults and updates, batch validation atomicity,
+  task-scoped idempotency, recall ordering by wins-losses then recency, recall
+  counters/events, stale listing (including the mtime fallback and read-only promise),
+  concurrent record counting, and flag validation.
 ## [1.5.3] - 2026-12-06
 
 ### Fixed
@@ -350,6 +383,7 @@ Consensus hardening: fixes the 7 BLOCKERs and the M1 MAJOR from
 - hive doctor: checks node, git, hook installation, mode and active leases.
 - Local telemetry in .hive/events.jsonl (gitignored).
 
+[1.6.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.6.0
 [1.5.3]: https://github.com/d86e/hive-consensus/releases/tag/v1.5.3
 [1.5.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.5.0
 [1.4.1]: https://github.com/d86e/hive-consensus/releases/tag/v1.4.1

@@ -66,6 +66,8 @@ git 不知道谁在工作、谁在动哪些文件、上次谁学到了什么。
 | hive renew / hive release | 保持公告新鲜，或清除自己的公告 |
 | hive mode freeze --reason "tests red" | 让 runner 暂停派发（建议性；绝不阻止写入） |
 | hive lesson add --scope "src/**" --evidence <sha> "..." | 写下一个经验 |
+| hive lesson record --lessons <ids> --outcome pass\|fail [--task T] | 任务结束后给被召回的经验打分（原子计数 + 事件） |
+| hive lesson stale [--days 90] [--json] | 列出经验已衰减的教训（只读，不删除） |
 | hive recall src/auth.ts | 读取前人关于这个路径的经验 |
 | hive verdict <sha> --result pass\|fail --note "..." | 把测试裁决挂到提交上（git notes） |
 | hive claim conflict/<id> | 公告你正在处理 merge-on-commit 记录下来的冲突 |
@@ -151,6 +153,25 @@ hive recall "token middleware"  # 正文提到这段文字的经验
 （hypothesis、confirmed、stale、promoted）。它们随仓库一起走。角色及其契约
 （`.hive/roles/*.md`）、提交上的 verdict 注记、mode ref 一起构成集体记忆：后来加入的
 智能体继承同一份事实，而不是重新踩一遍坑。
+
+每条经验的 frontmatter 还带一份"经验值"：`recalls`、`wins`、`losses` 和 `lastUsedAt`。
+`hive recall` 会累计召回次数，并优先返回胜负记录更好的经验；任务结果通过命令显式记录：
+
+```bash
+# 任务结束后，给被召回过的经验记一笔
+hive lesson record --lessons <id[,id...]> --outcome pass --task <task-id>
+hive lesson record --lessons <id> --outcome fail
+# 同一个 --task 与 outcome 重跑是幂等的，流水线重试不会重复计数
+
+# 哪些经验已经衰减？（只读：不修改、不删除）
+hive lesson stale --days 90
+hive lesson stale --json
+```
+
+`hive lesson stale` 列出"至少两次失败且零胜"或"超过 N 天未使用"的经验（从未使用过的
+经验回退到文件 mtime）。`recall` 先按 `wins - losses` 排序，同分按最近使用时间，并记一条
+`lesson_recalled` 事件。`lesson record` 先校验整批 id 再写入：跨进程锁 + 逐文件原子替换，
+批内后续写入失败会回滚，成功后追加一条 `lesson_outcome` 事件。
 
 ## 公告是怎么写的
 

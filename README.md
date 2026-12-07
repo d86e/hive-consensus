@@ -75,6 +75,8 @@ of a lost update. Neither case waits for another agent.
 | hive renew / hive release | keep your announcement fresh, or clear it |
 | hive mode freeze --reason "tests red" | ask the runner to pause dispatch (advisory; never blocks writes) |
 | hive lesson add --scope "src/**" --evidence <sha> "..." | record something learned |
+| hive lesson record --lessons <ids> --outcome pass\|fail [--task T] | score remembered lessons after a task (atomic counters + event) |
+| hive lesson stale [--days 90] [--json] | list lessons whose advice decayed (read-only) |
 | hive recall src/auth.ts | read what earlier agents learned about this path |
 | hive verdict <sha> --result pass\|fail --note "..." | attach a test verdict to a commit, in git notes |
 | hive claim conflict/<id> | announce that you are handling a merge conflict recorded by merge-on-commit |
@@ -167,6 +169,28 @@ reference and a status (hypothesis, confirmed, stale, promoted). They travel wit
 repository. Roles and their contracts (`.hive/roles/*.md`), the verdict notes on
 commits and the mode ref complete the collective memory: an agent that joins later
 inherits the same facts instead of rediscovering them.
+
+Every lesson also carries an experience record in its frontmatter: `recalls`, `wins`,
+`losses` and `lastUsedAt`. `hive recall` counts the recall and prefers lessons with a
+better win/loss record; outcomes are recorded explicitly:
+
+```bash
+# after the task, score the lessons that were recalled
+hive lesson record --lessons <id[,id...]> --outcome pass --task <task-id>
+hive lesson record --lessons <id> --outcome fail
+# retrying the same --task and outcome is a no-op: a re-run never double-counts
+
+# which advice has decayed? (read-only: nothing is edited or deleted)
+hive lesson stale --days 90
+hive lesson stale --json
+```
+
+`hive lesson stale` lists lessons with at least two losses and no wins, or a lesson
+that has not been used for more than N days (a lesson that was never used falls back
+to its file mtime). `recall` orders matches by `wins - losses`, then by the most recent
+use, and records a `lesson_recalled` event. `lesson record` validates the whole set
+before writing, updates the counters atomically (a cross-process lock plus atomic file
+replace, with rollback if a later write fails) and appends one `lesson_outcome` event.
 
 ## How announcements work
 
