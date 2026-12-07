@@ -222,6 +222,33 @@ src/auth.ts lives at refs/hive/v1/lease/src/auth.ts/__key__. The leaf is what ke
 directory announcement (src) from colliding with a file announcement inside it — git
 would otherwise refuse to create a ref where a ref file already occupies a directory.
 
+## Scope enforcement (opt-in, fail-open)
+
+A runner can hand a task-card worker a hard boundary. The pre-commit hook then refuses
+staged paths that are outside the task, while a human, the queen or any unset
+environment keeps the announce-only behavior:
+
+```bash
+# exported by the runner for a card worker (not by humans)
+export HIVE_TASK_ID=card-42
+export HIVE_TASK_SCOPE='["src/auth/**","tests/auth/**"]'
+export HIVE_SCOPE_ALLOW='["docs/generated/**"]'   # optional, JSON array or comma list
+export HIVE_SCOPE_ENFORCE=0                          # explicit off switch
+```
+
+- Every staged path is matched against `HIVE_TASK_SCOPE`. A plain entry is a directory
+  prefix (`src` covers `src/auth.ts` and `src/db/schema.ts`); `*` matches inside one path
+  segment, `**` crosses segments, `?` matches one character. Matching is plain
+  JavaScript, no dependency, and runs in milliseconds before merge-on-commit and before
+  the re-normalization.
+- `.hive/` and `HIVE_SCOPE_ALLOW` entries are always allowed.
+- A violation refuses the commit with exit 1 and prints the task id, the out-of-scope
+  paths, the declared scope and a suggestion (unstage the files or ask the queen to
+  extend the task scope).
+- No `HIVE_TASK_ID`, an empty or unparsable scope, `HIVE_SCOPE_ENFORCE=0`, or any
+  internal error all skip the check (fail open): an announcement must never break a
+  commit because of a broken environment variable.
+
 ## Judge and CI
 
 The test runner is not part of hive: CI (or a judge agent) records the verdict on the
@@ -249,7 +276,8 @@ hive mode free
 The two tools divide the job: hive-consensus **announces**, merge-on-commit
 **reconciles**.
 
-1. `pre-commit` (hive): announce the staged paths on the board; never blocks.
+1. `pre-commit` (hive): announce the staged paths on the board; never blocks unless an
+   opt-in task scope refuses a staged path (see above).
 2. `pre-commit` (merge-on-commit, chained): three-way merge stale content into the
    commit; a real conflict is committed with its markers, and the agent resolves it in a
    follow-up commit.

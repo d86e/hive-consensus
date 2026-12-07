@@ -49,11 +49,13 @@ const SNIPPET = [
 ].join("\n");
 
 /**
- * The pre-commit hook announces, it never gates: the staged paths and one
- * commit_announce event are written by `hive hook pre-commit`, and the commit
- * always continues. It resolves the CLI like the merge-on-commit hook does
- * (repository node_modules/.bin, then PATH, then npx --yes hive-consensus@latest)
- * and prints the concrete reason when all three fail — still exiting 0. The hook
+ * The pre-commit hook announces by default: the staged paths and one commit_announce
+ * event are written by `hive hook pre-commit`, and the commit continues. The single
+ * exception is opt-in: a worker that exports HIVE_TASK_ID + HIVE_TASK_SCOPE gets a
+ * hard task boundary, and an out-of-scope staged path refuses the commit (exit 1).
+ * Otherwise the hook resolves the CLI like the merge-on-commit hook does
+ * (repository node_modules/.bin, then PATH, then npx --yes hive-consensus@latest),
+ * prints the concrete reason when all three fail, and stays fail-open. The hook
  * it replaced (merge-on-commit, normally) is chained after it, so that tool keeps
  * running exactly as before.
  *
@@ -66,7 +68,9 @@ const SNIPPET = [
 const SHIM = `#!/bin/sh
 # hive-consensus
 # Announce-only pre-commit: reports the staged paths on the consensus board and
-# never blocks the commit. The hook this one replaced is chained after it.
+# never blocks the commit, except when an explicit task scope (HIVE_TASK_ID and
+# HIVE_TASK_SCOPE) refuses an out-of-scope staged path. The hook this one replaced
+# is chained after it.
 # Portable: the CLI is resolved at run time, never pinned to one machine:
 # repository node_modules, then PATH, then npx --yes hive-consensus@latest.
 # Fail-open: if none of them resolves, the reason is printed and the commit proceeds.
@@ -86,19 +90,19 @@ run_hive() {
   root=$(git rev-parse --show-toplevel 2>/dev/null) || root=
   if [ -n "$root" ] && [ -x "$root/node_modules/.bin/hive-consensus" ]; then
     "$root/node_modules/.bin/hive-consensus" hook pre-commit "$@"
-    return 0
+    return $?
   fi
   if [ -n "$root" ] && [ -x "$root/node_modules/.bin/hive" ]; then
     "$root/node_modules/.bin/hive" hook pre-commit "$@"
-    return 0
+    return $?
   fi
   if command -v hive-consensus >/dev/null 2>&1; then
     hive-consensus hook pre-commit "$@"
-    return 0
+    return $?
   fi
   if command -v hive >/dev/null 2>&1; then
     hive hook pre-commit "$@"
-    return 0
+    return $?
   fi
   # Same last resort as the merge-on-commit hook: npx may fetch the package once
   # when it is neither installed in the repository nor on PATH.
@@ -110,6 +114,10 @@ run_hive() {
       return 0
     fi
     printf '%s\\n' "$output" >&2
+    if [ "$status" -eq 1 ]; then
+      # The only status the shim must not swallow: an explicit task-scope refusal.
+      return 1
+    fi
     echo "[hive] npx could not run hive-consensus for the pre-commit announcement (network or registry failure); the commit continues." >&2
     return 0
   fi
@@ -118,8 +126,14 @@ run_hive() {
   return 0
 }
 
-# An announcement must never block a commit: ignore the CLI's exit status.
-run_hive "$@" || true
+# An announcement must never block a commit. The one exception is an explicit task
+# scope refusal (exit 1): propagate it so git aborts the commit. Every other status,
+# including a CLI that failed to run, stays fail-open.
+run_hive "$@"
+status=$?
+if [ "$status" -eq 1 ]; then
+  exit 1
+fi
 previous="$(dirname "$0")/__HOOK__.__PREVIOUS__"
 if [ -x "$previous" ]; then
   "$previous" "$@"

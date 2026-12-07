@@ -198,6 +198,28 @@ key 会编码进 ref 路径，并固定带一个叶子组件：src/auth.ts 的�
 refs/hive/v1/lease/src/auth.ts/__key__。这个叶子避免了目录公告（src）和其中文件公告
 在 ref 存储里无法共存（同一段路径不能既是 ref 文件又是目录）。
 
+## Scope 硬边界（按需开启，fail-open）
+
+runner 可以给持有任务卡的 worker 一个硬边界：pre-commit 钩子会拒绝落在任务范围之外的
+暂存路径；人类、女王或没有导出环境变量的场景仍保持 announce-only 行为：
+
+```bash
+# 由 runner 为任务卡 worker 导出（人类不用设）
+export HIVE_TASK_ID=card-42
+export HIVE_TASK_SCOPE='["src/auth/**","tests/auth/**"]'
+export HIVE_SCOPE_ALLOW='["docs/generated/**"]'   # 可选，JSON 数组或逗号分隔
+export HIVE_SCOPE_ENFORCE=0                          # 显式关闭
+```
+
+- 每个暂存路径都会与 `HIVE_TASK_SCOPE` 匹配：普通条目按目录前缀处理（`src` 覆盖
+  `src/auth.ts` 与 `src/db/schema.ts`）；`*` 只匹配单个路径段，`**` 跨段，`?` 匹配
+  单个字符。纯 JavaScript 实现、零依赖，在合并与机械回收之前毫秒级完成。
+- `.hive/` 与 `HIVE_SCOPE_ALLOW` 条目永远放行。
+- 越界会以 exit 1 拒绝提交，并打印任务 id、越界文件、声明的 scope 以及建议（把文件
+  撤出暂存，或让女王扩大该任务的 scope）。
+- 没有 `HIVE_TASK_ID`、scope 为空或解析失败、`HIVE_SCOPE_ENFORCE=0`、以及任何内部
+  异常都会跳过检查（fail open）：公告机制绝不应因为环境变量坏了而弄坏一次提交。
+
 ## 裁决与 CI
 
 测试运行器不属于 hive：CI（或充当裁判的智能体）把裁决记到提交上，再翻转 mode。整个过程
@@ -223,7 +245,8 @@ hive mode free
 
 两个工具各管一段：hive-consensus **公告**，merge-on-commit **合并**。
 
-1. `pre-commit`（hive）：把 staged 路径公告到公告板；永不拦截。
+1. `pre-commit`（hive）：把 staged 路径公告到公告板；默认永不拦截，除非开启的 Scope 硬边界
+   拒绝了某个暂存路径（见上节）。
 2. `pre-commit`（merge-on-commit，链在后面）：把陈旧内容三方合并进这次提交；真正的冲突
    会带着标记一起提交，由智能体在后续提交里解决。
 

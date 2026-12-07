@@ -10,6 +10,36 @@ All notable changes to this project are documented here. The format follows
 
 - README (en + zh): link the lesson-experience section to hive `docs/OPERATIONS.md`, the day-two operations map (archiving, cross-repo watches).
 
+## [1.7.0] - 2026-12-08
+
+### Added
+
+- **Opt-in pre-commit task scope.** A worker that exports `HIVE_TASK_ID` and
+  `HIVE_TASK_SCOPE` (a JSON array of paths/globs) gets a hard boundary: every staged
+  path is matched in pure JavaScript — a plain entry is a directory prefix, `*` stays
+  inside one segment, `**` crosses segments, `?` is one character — and `.hive/` plus
+  `HIVE_SCOPE_ALLOW` entries are always allowed. A path outside the scope refuses the
+  commit with exit 1 and prints the task id, the out-of-scope paths, the declared scope
+  and a suggestion to unstage the files or ask the queen to extend the scope.
+- Fail-open by design: no `HIVE_TASK_ID`, an empty or unparsable scope, a non-array
+  scope, `HIVE_SCOPE_ENFORCE=0`, or any internal error skips the check; humans and the
+  queen keep the announce-only hook.
+- The installed pre-commit shim now propagates exactly one status — the scope refusal
+  (exit 1) — and keeps every other failure fail-open.
+- `src/scope.js`: the dependency-free matcher and resolver.
+
+### Documentation
+
+- README (en + zh): "Scope enforcement" section and the hook chain description.
+- SPEC §6: the hook matrix, a new §6.2 scope enforcement section, the CLI compatibility
+  note and the hook resolution note.
+
+### Tests
+
+- Eight new scope tests: opt-in parsing and fail-open cases, directory prefixes and glob
+  rules, an in-scope commit, the out-of-scope refusal (message and no commit), the
+  no-task/empty/disabled/broken declarations, `.hive/` and `HIVE_SCOPE_ALLOW`, and the
+  `*` versus `**` distinction.
 ## [1.6.0] - 2026-12-07
 
 ### Added
@@ -389,6 +419,7 @@ Consensus hardening: fixes the 7 BLOCKERs and the M1 MAJOR from
 - hive doctor: checks node, git, hook installation, mode and active leases.
 - Local telemetry in .hive/events.jsonl (gitignored).
 
+[1.7.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.7.0
 [1.6.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.6.0
 [1.5.3]: https://github.com/d86e/hive-consensus/releases/tag/v1.5.3
 [1.5.0]: https://github.com/d86e/hive-consensus/releases/tag/v1.5.0

@@ -164,17 +164,19 @@ reported.
 
 ## 6. Hooks
 
-`hive init` installs exactly one hook, `pre-commit`, and it is **announce-only**:
+`hive init` installs exactly one hook, `pre-commit`. It is announce-only by default, with
+one opt-in exception: a worker that exports `HIVE_TASK_ID` and `HIVE_TASK_SCOPE` gets a
+hard task boundary (`§6.2`).
 
 | Hook | Invoked by | Behaviour | Can abort? |
 | --- | --- | --- | --- |
-| pre-commit | `git commit` (including --amend and partial commits) | run `git diff --cached --name-only -z`, publish the staged paths on the board, append one `commit_announce` event, print one overlap hint when another identity's live announcement covers a staged path | **no, always exit 0** |
+| pre-commit | `git commit` (including --amend and partial commits) | run `git diff --cached --name-only -z`, match the paths against the optional task scope, publish them on the board, append one `commit_announce` event, print one overlap hint when another identity's live announcement covers a staged path | only when the opt-in task scope refuses an out-of-scope path (exit 1); otherwise exit 0 |
 
-The hook never edits the index or the source files and never gates the commit. A commit
-that lands concurrently with another agent's edit is reconciled by merge-on-commit, which
-is chained after the announcement (see §6.1). If the hive CLI cannot be resolved at hook
-time, the shim prints one skip line and the commit continues (`HIVE_DISABLE=1` is no
-longer meaningful; it is accepted and ignored).
+The hook never edits the index or the source files and never gates the commit unless the
+task scope is explicitly armed. A commit that lands concurrently with another agent's edit
+is reconciled by merge-on-commit, which is chained after the announcement (see §6.1). If
+the hive CLI cannot be resolved at hook time, the shim prints one skip line and the commit
+continues (`HIVE_DISABLE=1` is no longer meaningful; it is accepted and ignored).
 
 `hive init` also removes the hooks 1.4.x installed to intercept commits:
 `pre-merge-commit` and `reference-transaction`. A hive shim found at either name is
@@ -182,9 +184,10 @@ unwrapped — the hook it chained is restored, or the file is deleted when there
 so a foreign hook is never lost. Legacy unversioned `<hook>.hive-previous` backups are
 deleted and never chained.
 
-The CLI still accepts `hive hook pre-commit|pre-merge-commit|reference-transaction` and
-exits 0 for all three, so a shim installed by an older release cannot block a commit
-during an upgrade before `hive init` is re-run.
+The CLI still accepts `hive hook pre-commit|pre-merge-commit|reference-transaction`. The
+scope gate can make `pre-commit` exit 1, but a shim installed by an older release ignores
+any CLI status, so it cannot block a commit during an upgrade before `hive init` is
+run again.
 
 ### 6.1 Hook chaining
 
@@ -212,6 +215,28 @@ The generated shim also counts its own invocations (`HIVE_HOOK_CHAIN_DEPTH`) and
 chain reaches it a second time, skips the announcement and exits 0: a foreign tool
 re-pointing its previous file into a loop can neither fork forever nor block the commit.
 `hive doctor` reports the chain depth and loops.
+
+### 6.2 Scope enforcement (opt-in)
+
+A runner that hands out task cards exports the task boundary to the worker; everything
+stays local to the pre-commit environment:
+
+- `HIVE_TASK_ID` — the task the worker is executing. Without it the check is skipped
+  (a human, the queen or an unscoped worker behaves exactly as before).
+- `HIVE_TASK_SCOPE` — a JSON array of repository-relative paths/globs. An empty array,
+  an unparsable value or a non-array value is fail-open: the commit proceeds and, for a
+  parse error, one `scope check skipped: ...` line is printed.
+- `HIVE_SCOPE_ALLOW` — optional extra allowed entries (JSON array or comma-separated).
+- `HIVE_SCOPE_ENFORCE=0` (also `false`, `off`, `no`) disables the gate explicitly.
+
+Matching is pure JavaScript, no dependency: a plain entry is a directory prefix (`src`
+covers `src/auth.ts` and `src/db/schema.ts`), `*` matches inside one path segment, `**`
+matches across segments, and `?` matches one character. `.hive/` is always allowed (it is
+coordination metadata, not task output). Every staged path must be covered; a subset is
+not enough. On a violation the hook prints the task id, the out-of-scope paths, the
+declared scope and a suggestion (unstage the files or ask the queen to extend the
+scope), then exits 1. The installed shim propagates exactly that status; any other
+failure of the hook or of its CLI resolution stays fail-open.
 
 ## 7. Exit codes
 
@@ -415,7 +440,8 @@ that ran `hive init`. At hook time it resolves the CLI in this order:
    once when it is installed nowhere (the same last resort as merge-on-commit);
 4. otherwise it prints the concrete reason (no install, no PATH entry, no npx) and the
    commit continues — an announce-only hook must never block a commit because its CLI
-   is missing.
+   is missing. The only status the shim propagates is 1 from an explicit task-scope
+   refusal; every other nonzero status is fail-open.
 
 A hook that replaced a previous hook chains it after the announcement (from
 `<hook>.hive-consensus-previous`, at most one wrapper; the chain is bounded and
