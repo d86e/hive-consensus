@@ -112,9 +112,17 @@ jobs:
           fi
           # Another publisher may have won the race between the registry check and
           # this attempt (for example a maintainer publishing that version by hand).
-          # If the version exists now the release is out, so the run is a success.
-          if npm view "${name}@${version}" version >/dev/null 2>&1; then
-            echo "${name}@${version} is published (another publisher won the race); treating this run as success."
-          else
-            exit 1
-          fi
+          # A staged-but-not-finalized version is not visible yet, so poll briefly:
+          # if the version lands, the release is out and this run is a success.
+          attempt=0
+          while [ "$attempt" -lt 12 ]; do
+            attempt=$((attempt + 1))
+            if npm view "${name}@${version}" version >/dev/null 2>&1; then
+              echo "${name}@${version} is published (another publisher won the race); treating this run as success."
+              exit 0
+            fi
+            echo "attempt ${attempt}/12: ${name}@${version} is not on npm yet; retrying in 10s"
+            sleep 10
+          done
+          echo "${name}@${version} never appeared on npm; the publish really failed." >&2
+          exit 1
