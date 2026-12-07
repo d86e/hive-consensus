@@ -192,6 +192,9 @@ use, and records a `lesson_recalled` event. `lesson record` validates the whole 
 before writing, updates the counters atomically (a cross-process lock plus atomic file
 replace, with rollback if a later write fails) and appends one `lesson_outcome` event.
 
+The day-two operations map (archiving settled tasks, cross-repo read-only watches) is in
+[hive docs/OPERATIONS.md](https://github.com/d86e/hive/blob/main/docs/OPERATIONS.md).
+
 ## How announcements work
 
 An announcement is a JSON blob in refs/hive/v1/lease/<path>: the announcing agent (and

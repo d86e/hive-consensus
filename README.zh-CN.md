@@ -173,6 +173,9 @@ hive lesson stale --json
 `lesson_recalled` 事件。`lesson record` 先校验整批 id 再写入：跨进程锁 + 逐文件原子替换，
 批内后续写入失败会回滚，成功后追加一条 `lesson_outcome` 事件。
 
+整体日常运维地图（归档已终结任务、跨仓只读订阅）见
+[hive docs/OPERATIONS.md](https://github.com/d86e/hive/blob/main/docs/OPERATIONS.md)。
+
 ## 公告是怎么写的
 
 公告是 refs/hive/v1/lease/<path> 里的一个 JSON blob：公告者（含 instance）、任务和过期
