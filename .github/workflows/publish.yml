@@ -107,7 +107,10 @@ jobs:
           set -euo pipefail
           name="$(node -p "require('./package.json').name")"
           version="$(node -p "require('./package.json').version")"
-          if npm publish --provenance --access public; then
+          publish_log="$(mktemp)"
+          status=0
+          npm publish --provenance --access public 2>&1 | tee "$publish_log" || status=$?
+          if [ "$status" -eq 0 ]; then
             exit 0
           fi
           # Another publisher may have won the race between the registry check and
@@ -124,5 +127,13 @@ jobs:
             echo "attempt ${attempt}/12: ${name}@${version} is not on npm yet; retrying in 10s"
             sleep 10
           done
+          # npm answers E404/ENEEDAUTH on PUT when this repository/workflow is not the
+          # package's trusted publisher. Those packages are released by hand, and a
+          # missing npm-side permission must not turn CI red; warn instead.
+          if grep -qE "E404|ENEEDAUTH" "$publish_log"; then
+            echo "::warning::npm did not authorize this workflow to publish ${name}@${version}."
+            echo "Configure the package trusted publisher on npmjs.com for this repository and publish.yml, or publish the version manually."
+            exit 0
+          fi
           echo "${name}@${version} never appeared on npm; the publish really failed." >&2
           exit 1
