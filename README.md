@@ -224,13 +224,13 @@ would otherwise refuse to create a ref where a ref file already occupies a direc
 
 ## Scope enforcement (opt-in, fail-open)
 
-A runner can hand a task-card worker a hard boundary. The pre-commit hook then refuses
+A runner can hand a task worker a hard boundary. The pre-commit hook then refuses
 staged paths that are outside the task, while a human, the queen or any unset
 environment keeps the announce-only behavior:
 
 ```bash
-# exported by the runner for a card worker (not by humans)
-export HIVE_TASK_ID=card-42
+# exported by the runner for a task worker (not by humans)
+export HIVE_TASK_ID=task-42
 export HIVE_TASK_SCOPE='["src/auth/**","tests/auth/**"]'
 export HIVE_SCOPE_ALLOW='["docs/generated/**"]'   # optional, JSON array or comma list
 export HIVE_SCOPE_ENFORCE=0                          # explicit off switch

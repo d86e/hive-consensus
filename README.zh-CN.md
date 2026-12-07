@@ -200,12 +200,12 @@ refs/hive/v1/lease/src/auth.ts/__key__。这个叶子避免了目录公告（src
 
 ## Scope 硬边界（按需开启，fail-open）
 
-runner 可以给持有任务卡的 worker 一个硬边界：pre-commit 钩子会拒绝落在任务范围之外的
+runner 可以给持有任务的 worker 一个硬边界：pre-commit 钩子会拒绝落在任务范围之外的
 暂存路径；人类、女王或没有导出环境变量的场景仍保持 announce-only 行为：
 
 ```bash
-# 由 runner 为任务卡 worker 导出（人类不用设）
-export HIVE_TASK_ID=card-42
+# 由 runner 为任务 worker 导出（人类不用设）
+export HIVE_TASK_ID=task-42
 export HIVE_TASK_SCOPE='["src/auth/**","tests/auth/**"]'
 export HIVE_SCOPE_ALLOW='["docs/generated/**"]'   # 可选，JSON 数组或逗号分隔
 export HIVE_SCOPE_ENFORCE=0                          # 显式关闭
