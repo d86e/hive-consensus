@@ -1,6 +1,6 @@
 {
   "name": "hive-consensus",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "Serverless consensus for agents sharing one git repository: an announcement board, presence, shared lessons and verdicts, all as git refs.",
   "type": "module",
   "bin": {

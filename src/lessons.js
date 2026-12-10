@@ -38,6 +38,8 @@ function parseLesson(file) {
       const at = line.indexOf(":");
       if (at > 0) meta[line.slice(0, at).trim()] = line.slice(at + 1).trim();
     }
+    // Empty fields are omitted when rendering; keep the parser's public shape stable.
+    if (meta.lastUsedAt === undefined) meta.lastUsedAt = "";
   }
   return {
     id: path.basename(file, ".md"),
@@ -66,7 +68,12 @@ function renderLesson(lesson) {
   meta.lastUsedAt = lesson.lastUsedAt || "";
   const extras = Object.keys(lesson.meta).filter((key) => !KNOWN_ORDER.includes(key));
   const lines = ["---"];
-  for (const key of KNOWN_ORDER.concat(extras)) lines.push(key + ": " + String(meta[key] === undefined ? "" : meta[key]));
+  for (const key of KNOWN_ORDER.concat(extras)) {
+    const value = meta[key];
+    if (value === undefined) continue;
+    // An empty value renders as "key:" (no trailing space, still parsed as "").
+    lines.push(value === "" ? key + ":" : key + ": " + String(value));
+  }
   lines.push("---", lesson.text, "");
   return lines.join("\n");
 }

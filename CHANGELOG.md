@@ -10,6 +10,13 @@ All notable changes to this project are documented here. The format follows
 
 - README (en + zh): link the lesson-experience section to hive `docs/OPERATIONS.md`, the day-two operations map (archiving, cross-repo watches).
 
+## [1.7.2] - 2026-12-10
+
+### Fixed
+
+- Generated lesson frontmatter no longer ends empty fields with a trailing space ("lastUsedAt:"
+  instead of "lastUsedAt: "). The old form tripped whitespace checks in commit hooks.
+
 ## [1.7.1] - 2026-12-08
 
 ### Documentation
